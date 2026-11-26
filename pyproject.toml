@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dagtab-agent"
+version = "0.1.0"
+description = "Open-source Apache Airflow plugin for DagTab BigQuery cost attribution"
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "requests>=2.25.0,<3.0.0",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: OS Independent",
+    "Framework :: Apache Airflow",
+    "Topic :: System :: Monitoring",
+]
+
+[project.entry-points."airflow.plugins"]
+dagtab_agent_plugin = "dagtab_agent:DagTabAgentPlugin"
+
+[project.urls]
+Homepage = "https://dagtab.com"
+Documentation = "https://dagtab.com/docs"
+Repository = "https://github.com/eskarimov/dagtab-agent"
+Issues = "https://github.com/eskarimov/dagtab-agent/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
