@@ -1,16 +1,14 @@
 from __future__ import annotations
 
-import re
 from typing import List, Optional, Tuple
 
 from ..identifiers import (
     _BQ_DBT_HINTS,
     _BQ_IDENTIFIER_RE,
+    _CAMEL_SPLIT_RE,
     _DBT_IDENTIFIER_RE,
     _GENERIC_OPERATOR_HINT_ATTRS,
 )
-
-_CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
 
 
 def _to_hint_tokens(name: object) -> str:

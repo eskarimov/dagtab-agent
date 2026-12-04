@@ -8,6 +8,7 @@ from ..identifiers import (
     _collect_fanout_job_ids,
     _is_valid_bq_job_id,
     _looks_like_job_id,
+    _safe_xcom_pull,
     _split_qualified_job_id,
 )
 
@@ -50,20 +51,7 @@ def _extract_bigquery_id(ti: object) -> Optional[Dict[str, Any]]:
         xcom_keys = ("job_id",) if ("getd" in op_name or "sqlexecute" in op_name) else ("job_id", "return_value")
 
         for key in xcom_keys:
-            job_id = None
-            try:
-                if is_mapped and hasattr(ti, "xcom_pull"):
-                    try:
-                        job_id = ti.xcom_pull(
-                            task_ids=getattr(ti, "task_id", None), key=key, map_indexes=map_index
-                        )
-                    except TypeError:
-                        job_id = ti.xcom_pull(task_ids=getattr(ti, "task_id", None), key=key)
-                elif hasattr(ti, "xcom_pull"):
-                    job_id = ti.xcom_pull(task_ids=getattr(ti, "task_id", None), key=key)
-            except Exception as xcom_err:
-                log.debug(f"XCom pull ({key}) failed for {getattr(ti, 'task_id', None)}: {xcom_err}")
-                continue
+            job_id = _safe_xcom_pull(ti, key, is_mapped)
 
             validator = _looks_like_job_id if key == "return_value" else _is_valid_bq_job_id
 

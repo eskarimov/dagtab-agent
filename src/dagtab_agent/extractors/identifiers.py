@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 _BQ_IDENTIFIER_RE = re.compile(r"(?:^|[\W_])bq(?:$|[\W_])")
 _DBT_IDENTIFIER_RE = re.compile(r"(?:^|[\W_])dbt(?:$|[\W_])")
+_CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
 _BQ_JOB_ID_RE = re.compile(
     r"^(?:[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}:[a-zA-Z0-9_-]{1,64}\.)?[a-zA-Z0-9_-]{1,1024}$"
 )
@@ -34,8 +35,9 @@ _SCAN_CANDIDATE_KEYWORDS = (
 )
 
 # Dedicated dbt/Cosmos operators that always warrant a scan
-_DEDICATED_SCAN_KEYWORDS = ("dbt", "cosmos")
-_DBT_HINT_KEYWORDS = ("dbt", "cosmos")
+DBT_OPERATOR_KEYWORDS = ("dbt", "cosmos")
+_DEDICATED_SCAN_KEYWORDS = DBT_OPERATOR_KEYWORDS
+_DBT_HINT_KEYWORDS = DBT_OPERATOR_KEYWORDS
 
 NON_QUERY_BQ_OPERATORS = (
     "bigquerydeletedataset", "bigquerydeletetable", "bigquerycreateemptytable",
@@ -72,12 +74,30 @@ _BQ_DBT_HINTS = (
     "bq--",
     "google.cloud.bigquery",
 )
-_BQ_HINT_KEYWORDS = ("bigquery", "bq ", "bq\n", "bq--", "google.cloud.bigquery")
+_BQ_HINT_KEYWORDS = _BQ_DBT_HINTS
 
 # Operators that never execute BigQuery queries and should not trigger scans
 _SCAN_SKIP_KEYWORDS = (
     "empty", "dummy", "sensor", "branch", "trigger", "wait", "shortcircuit", "latestonly"
 )
+
+
+def _safe_xcom_pull(ti: object, key: str, is_mapped: bool = False) -> Any:
+    """Safely pulls an XCom value for a TaskInstance, supporting mapped tasks and Airflow 2/3 signatures."""
+    xcom_pull = getattr(ti, "xcom_pull", None)
+    if not callable(xcom_pull):
+        return None
+    task_id = getattr(ti, "task_id", None)
+    try:
+        if is_mapped:
+            map_index = getattr(ti, "map_index", None)
+            try:
+                return xcom_pull(task_ids=task_id, key=key, map_indexes=map_index)
+            except TypeError:
+                return xcom_pull(task_ids=task_id, key=key)
+        return xcom_pull(task_ids=task_id, key=key)
+    except Exception:
+        return None
 
 
 def _split_qualified_job_id(val: str) -> Tuple[Optional[str], Optional[str], str]:

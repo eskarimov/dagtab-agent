@@ -403,13 +403,13 @@ def test_diagnose_url_replacement():
 
 def test_listener_hooks_with_defaults_and_none_args():
     listener = CostAgentListener()
+    assert not hasattr(listener, "on_task_instance_running")
+
     # Call without args
-    listener.on_task_instance_running()
     listener.on_task_instance_success()
     listener.on_task_instance_failed()
 
     # Call with None
-    listener.on_task_instance_running(None, None)
     listener.on_task_instance_success(None, None)
     listener.on_task_instance_failed(None, None)
 
@@ -421,7 +421,6 @@ def test_listener_hooks_with_defaults_and_none_args():
 def test_listener_hookimpl_preserves_explicit_argspec_for_pluggy_pre_1_3():
     """@hookimpl methods must preserve explicit parameter names for pluggy < 1.3.0 inspect.getfullargspec."""
     for method_name in (
-        "on_task_instance_running",
         "on_task_instance_success",
         "on_task_instance_failed",
     ):

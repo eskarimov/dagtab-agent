@@ -5,10 +5,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from .identifiers import (
+    DBT_OPERATOR_KEYWORDS,
     _BQ_DBT_HINTS,
     _BQ_HINT_KEYWORDS,
     _BQ_IDENTIFIER_RE,
     _BQ_JOB_ID_RE,
+    _CAMEL_SPLIT_RE,
     _DBT_HINT_KEYWORDS,
     _DBT_IDENTIFIER_RE,
     _DEDICATED_SCAN_KEYWORDS,
@@ -23,13 +25,13 @@ from .identifiers import (
     _clean_str,
     _is_valid_bq_job_id,
     _looks_like_job_id,
+    _safe_xcom_pull,
     _split_qualified_job_id,
 )
 from .principal import _resolve_principal
 from .strategies.bigquery import _extract_bigquery_id
 from .strategies.containers import _has_bq_or_dbt_hint, _task_is_scan_candidate
 from .strategies.dbt import (
-    DBT_OPERATOR_KEYWORDS,
     extract_dbt_metadata,
     is_dbt_operator,
 )
@@ -186,11 +188,11 @@ def extract_job_metadata(
     # or any operator that triggers BigQuery work indirectly.
     try:
         task_start = getattr(task_instance, "start_date", None) or getattr(getattr(task_instance, "ti", None), "start_date", None)
-        if task_start is None or type(task_start).__name__.endswith("Mock"):
+        if not isinstance(task_start, (datetime, str)):
             task_start = datetime.now(timezone.utc) - timedelta(minutes=5)
 
         task_end = getattr(task_instance, "end_date", None)
-        if task_end is None or type(task_end).__name__.endswith("Mock"):
+        if not isinstance(task_end, (datetime, str)):
             task_end = datetime.now(timezone.utc)
 
         parsed_start = _coerce_datetime(task_start)
@@ -285,10 +287,8 @@ def extract_job_metadata(
                         raw_start = getattr(task_instance, "start_date", None)
                         raw_end = getattr(task_instance, "end_date", None)
                         if (
-                            raw_start is not None
-                            and raw_end is not None
-                            and not type(raw_start).__name__.endswith("Mock")
-                            and not type(raw_end).__name__.endswith("Mock")
+                            isinstance(raw_start, (datetime, str))
+                            and isinstance(raw_end, (datetime, str))
                             and parsed_start is not None
                             and parsed_end is not None
                         ):

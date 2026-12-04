@@ -6,7 +6,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Iterator, List, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 import requests
 from dagtab_agent.boundary import never_crash_pipeline, _safe_agent_log
 
@@ -213,6 +213,33 @@ def _send_batch_async(payloads, api_key, api_url, session=None, deadline=None):
                 pass
 
 
+def _spawn_send_thread(
+    target: Callable[..., Any],
+    args: Tuple[Any, ...],
+    label: str = "event",
+) -> Optional[threading.Thread]:
+    if not _SEND_SEMAPHORE.acquire(blocking=False):
+        _safe_agent_log(
+            f"Concurrent send thread limit reached ({_MAX_CONCURRENT_SEND_THREADS}); dropping {label}"
+        )
+        return None
+
+    def _worker() -> None:
+        try:
+            target(*args)
+        finally:
+            _SEND_SEMAPHORE.release()
+
+    # Daemon thread ensures Airflow task execution / worker teardown is never blocked or delayed
+    try:
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+    except Exception:
+        _SEND_SEMAPHORE.release()
+        raise
+    return thread
+
+
 @never_crash_pipeline(default_return=None)
 def send_event(payload, session=None):
     """Spawns a background thread to send data and returns the Thread object.
@@ -226,24 +253,7 @@ def send_event(payload, session=None):
         log.debug("DagTab Agent: Plugin disabled (no DAGTAB_API_KEY found)")
         return None
 
-    if not _SEND_SEMAPHORE.acquire(blocking=False):
-        _safe_agent_log("Concurrent send thread limit reached (32); dropping event")
-        return None
-
-    def _worker():
-        try:
-            _send_async(payload, api_key, api_url, session)
-        finally:
-            _SEND_SEMAPHORE.release()
-
-    # Daemon thread ensures Airflow task execution / worker teardown is never blocked or delayed
-    try:
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
-    except Exception:
-        _SEND_SEMAPHORE.release()
-        raise
-    return thread
+    return _spawn_send_thread(_send_async, (payload, api_key, api_url, session), label="event")
 
 
 @never_crash_pipeline(default_return=None)
@@ -271,27 +281,11 @@ def send_events_batch(payloads, api_key=None, api_url=None, session=None):
         log.debug("DagTab Agent: Plugin disabled (no DAGTAB_API_KEY found)")
         return None
 
-    if not _SEND_SEMAPHORE.acquire(blocking=False):
-        _safe_agent_log("Concurrent send thread limit reached (32); dropping batch")
-        return None
-
     # Self-limiting execution deadline inside the background thread
     batch_timeout = min(10.0, max(DEFAULT_JOIN_TIMEOUT, 1.2 * len(payloads) + 0.5))
     deadline = time.monotonic() + batch_timeout
 
-    def _worker():
-        try:
-            _send_batch_async(payloads, key, url, session, deadline)
-        finally:
-            _SEND_SEMAPHORE.release()
-
-    try:
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
-    except Exception:
-        _SEND_SEMAPHORE.release()
-        raise
-    return thread
+    return _spawn_send_thread(_send_batch_async, (payloads, key, url, session, deadline), label="batch")
 
 
 def diagnose():

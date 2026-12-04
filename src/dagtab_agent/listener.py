@@ -45,23 +45,10 @@ def _sanitize_cloud_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @never_crash_pipeline(default_return=None)
-def _handle_task_completion(*args, **kwargs):
-    hook_name = "task_completion"
-    ti = None
-    cleaned_args = list(args)
-    if cleaned_args and isinstance(cleaned_args[0], DagTabAgentListener):
-        cleaned_args.pop(0)
-
-    if cleaned_args:
-        ti = cleaned_args[0]
-        for extra in cleaned_args[1:]:
-            if isinstance(extra, str):
-                hook_name = extra
-    if "hook_name" in kwargs:
-        hook_name = kwargs["hook_name"]
-    if "task_instance" in kwargs:
-        ti = kwargs["task_instance"]
-
+def _handle_task_completion(
+    ti: object = None,
+    hook_name: str = "task_completion",
+) -> None:
     if ti is None:
         return
     log.debug(f"Cost Agent: {hook_name} called for {getattr(ti, 'task_id', None)}")
@@ -134,16 +121,12 @@ def _handle_task_completion(*args, **kwargs):
 
 
 class DagTabAgentListener:
-    @hookimpl
-    def on_task_instance_running(self, previous_state=None, task_instance=None, **kwargs):
-        """Hook called when task instance transitions to running.
-        Context variables (AIRFLOW_CTX_DAG_ID, AIRFLOW_CTX_TASK_ID) are managed
-        natively per-task by Airflow without mutating global process state.
-        """
-        pass
-
     @never_crash_pipeline(default_return=None)
-    def _handle_task_completion(self, task_instance=None, hook_name: str = "task_completion"):
+    def _handle_task_completion(
+        self,
+        task_instance: object = None,
+        hook_name: str = "task_completion",
+    ) -> None:
         _handle_task_completion(task_instance, hook_name=hook_name)
 
     @hookimpl

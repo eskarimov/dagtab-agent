@@ -1,21 +1,21 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Dict, List, Optional
 
 from ..identifiers import (
+    DBT_OPERATOR_KEYWORDS,
+    _CAMEL_SPLIT_RE,
     _DBT_IDENTIFIER_RE,
     _clean_str,
     _collect_fanout_job_ids,
     _looks_like_job_id,
+    _safe_xcom_pull,
     _split_qualified_job_id,
 )
 
 log = logging.getLogger(__name__)
 
-DBT_OPERATOR_KEYWORDS = ("dbt", "cosmos")
-_CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
 _DBT_MODEL_FLAGS = ("--select", "-s", "--models", "--model", "-m")
 
 
@@ -169,7 +169,6 @@ def extract_dbt_metadata(task_instance: object, task: Optional[object] = None) -
 
         if hasattr(task_instance, "xcom_pull"):
             try:
-                task_id = getattr(task_instance, "task_id", None)
                 map_index = getattr(task_instance, "map_index", None)
                 is_mapped = (
                     isinstance(map_index, int)
@@ -177,24 +176,13 @@ def extract_dbt_metadata(task_instance: object, task: Optional[object] = None) -
                     and map_index >= 0
                 )
 
-                def _pull_xcom(k: str) -> Any:
-                    if is_mapped:
-                        try:
-                            return task_instance.xcom_pull(task_ids=task_id, key=k, map_indexes=map_index)
-                        except TypeError:
-                            return task_instance.xcom_pull(task_ids=task_id, key=k)
-                    return task_instance.xcom_pull(task_ids=task_id, key=k)
-
                 xcom_keys = (
                     ("job_id", "bigquery_job_id", "return_value")
                     if _is_dedicated_dbt_or_bq_operator(task, task_instance)
                     else ("job_id", "bigquery_job_id")
                 )
                 for key in xcom_keys:
-                    try:
-                        val = _pull_xcom(key)
-                    except Exception:
-                        continue
+                    val = _safe_xcom_pull(task_instance, key, is_mapped)
                     if isinstance(val, str) and _looks_like_job_id(val):
                         p, l, jid = _split_qualified_job_id(val)
                         if jid:

@@ -66,7 +66,7 @@ ti.start_date = None
 ti.end_date = None
 ti.xcom_pull.return_value = "bqux_job_12345"
 
-_handle_task_completion(ti, None, "test_hook")
+_handle_task_completion(ti, "test_hook")
 os._exit(0)
 """
     agent_src = os.path.abspath(
@@ -111,7 +111,7 @@ ti.start_date = None
 ti.end_date = None
 ti.xcom_pull.return_value = ["bqux_job_batch_1", "bqux_job_batch_2"]
 
-_handle_task_completion(ti, None, "test_hook")
+_handle_task_completion(ti, "test_hook")
 os._exit(0)
 """
     agent_src = os.path.abspath(
@@ -166,7 +166,7 @@ ti.end_date = None
 ti.xcom_pull.return_value = "bqux_job_slow_1"
 
 start = time.monotonic()
-_handle_task_completion(ti, None, "test_hook")
+_handle_task_completion(ti, "test_hook")
 elapsed = time.monotonic() - start
 
 # Allow modest overhead (1.0s) above DEFAULT_JOIN_TIMEOUT
