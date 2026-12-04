@@ -1,7 +1,18 @@
+import json
 import os
 import time
 from unittest.mock import patch, MagicMock
 import pytest
+
+
+def _parse_post_body(json_arg=None, data=None):
+    if json_arg is not None:
+        return json_arg
+    if isinstance(data, (bytes, bytearray)):
+        return json.loads(data.decode("utf-8"))
+    if isinstance(data, str):
+        return json.loads(data)
+    return None
 from dagtab_agent.client import (
     DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_TOTAL_SEND_BUDGET,
@@ -35,8 +46,8 @@ def test_send_events_batch_reuses_session_and_posts_all():
     """send_events_batch should post multi-event batch to /batch in a single request."""
     posted_calls = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
-        posted_calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
+        posted_calls.append({"url": url, "json": _parse_post_body(json, data), "headers": headers, "timeout": timeout})
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.text = '{"status":"saved","count":3}'
@@ -64,8 +75,8 @@ def test_send_events_batch_fallback_to_sequential_on_404_or_405(status_code):
     """When the batch endpoint returns 404 or 405, fall back to sequential POSTs to api_url."""
     posted_calls = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
-        posted_calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
+        posted_calls.append({"url": url, "json": _parse_post_body(json, data), "headers": headers, "timeout": timeout})
         mock_resp = MagicMock()
         if "/batch" in url:
             mock_resp.status_code = status_code
@@ -99,8 +110,8 @@ def test_send_events_batch_single_payload_posts_directly():
     """send_events_batch with len(payloads) == 1 should post directly to api_url."""
     posted_calls = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
-        posted_calls.append({"url": url, "json": json})
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
+        posted_calls.append({"url": url, "json": _parse_post_body(json, data)})
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.text = '{"status":"saved"}'
@@ -156,7 +167,7 @@ def test_compute_timeout_respects_budget_sum(budget):
 def test_send_batch_async_enforces_additive_timeout_within_budget():
     observed_timeouts = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
         observed_timeouts.append((url, timeout))
         resp = MagicMock()
         if "/batch" in url:

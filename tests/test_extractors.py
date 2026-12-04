@@ -1068,6 +1068,104 @@ def test_extract_dbt_metadata_direct_unit():
     assert "invocation_id" not in pulled_keys
 
 
+def test_job_reference_none_does_not_drop_event():
+    """task.configuration={'jobReference': None} must not raise AttributeError in direct or scan extraction."""
+    from datetime import datetime, timezone
+    from dagtab_agent.extractors import _extract_bigquery_id, extract_job_metadata
+
+    # 1. Direct extraction via _extract_bigquery_id (project_id/location None forces job_ref.get())
+    ti_direct = MagicMock()
+    ti_direct.task_id = "bq_null_job_ref_direct"
+    ti_direct.map_index = None
+    ti_direct.xcom_pull.side_effect = lambda task_ids=None, key=None, **kw: (
+        "bquxjob_nullref_123" if key == "job_id" else None
+    )
+    task_direct = MagicMock()
+    task_direct.operator_name = "BigQueryInsertJobOperator"
+    task_direct.project_id = None
+    task_direct.location = None
+    task_direct.region = None
+    task_direct.configuration = {"jobReference": None, "query": {"query": "SELECT 1"}}
+    ti_direct.task = task_direct
+
+    direct_meta = _extract_bigquery_id(ti_direct)
+    assert direct_meta is not None
+    assert direct_meta["provider"] == "gcp_bigquery"
+    assert direct_meta["job_id"] == "bquxjob_nullref_123"
+
+    # 2. Scan fallback via extract_job_metadata (project_id/location None forces job_ref.get())
+    ti_scan = MagicMock()
+    ti_scan.task_id = "bq_null_job_ref_scan"
+    ti_scan.map_index = None
+    ti_scan.xcom_pull.return_value = None
+    ti_scan.start_date = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
+    ti_scan.end_date = datetime(2026, 12, 1, 10, 1, 0, tzinfo=timezone.utc)
+    task_scan = MagicMock()
+    task_scan.operator_name = "BigQueryInsertJobOperator"
+    task_scan.project_id = None
+    task_scan.location = None
+    task_scan.region = None
+    task_scan.job_id = None
+    task_scan.configuration = {"jobReference": None, "query": {"query": "SELECT 1"}}
+    ti_scan.task = task_scan
+
+    scan_meta = extract_job_metadata(ti_scan)
+    assert scan_meta is not None
+    assert scan_meta["provider"] == "gcp_bigquery_scan"
+
+
+def test_direct_bq_job_preserves_dbt_model():
+    """BQ operator with XCom job_id + dbt/Cosmos hint must preserve dbt_model in returned dict."""
+    from dagtab_agent.extractors import extract_job_metadata
+
+    mock_ti = MagicMock()
+    mock_ti.task_id = "cosmos_stg_orders_run"
+    mock_ti.map_index = None
+    mock_ti.xcom_pull.side_effect = lambda task_ids=None, key=None, **kw: (
+        "bquxjob_dbt_direct_999" if key == "job_id" else None
+    )
+
+    mock_task = MagicMock()
+    mock_task.operator_name = "BigQueryInsertJobOperator"
+    mock_task.project_id = "my-dbt-proj"
+    mock_task.location = "US"
+    mock_task.configuration = {}
+    mock_task.model_name = "stg_orders"
+    mock_ti.task = mock_task
+
+    meta = extract_job_metadata(mock_ti)
+    assert meta is not None
+    assert meta["provider"] == "gcp_bigquery"
+    assert meta["job_id"] == "bquxjob_dbt_direct_999"
+    assert meta["dbt_model"] == "stg_orders"
+
+
+def test_failed_task_with_airflow3_iso_string_timestamps_sets_allow_unlabeled():
+    """Failed BQ task with Airflow 3 ISO string timestamps and SQL context sets allow_unlabeled=True."""
+    from dagtab_agent.extractors import extract_job_metadata
+
+    mock_ti = MagicMock()
+    mock_ti.task_id = "bq_failed_af3_iso"
+    mock_ti.map_index = None
+    mock_ti.xcom_pull.return_value = None
+    mock_ti.start_date = "2026-12-01T10:00:00+00:00"
+    mock_ti.end_date = "2026-12-01T10:01:00+00:00"
+
+    mock_task = MagicMock()
+    mock_task.operator_name = "BigQueryInsertJobOperator"
+    mock_task.project_id = "my-proj"
+    mock_task.location = "US"
+    mock_task.job_id = None
+    mock_task.configuration = {}
+    mock_task.sql = "SELECT 1"
+    mock_ti.task = mock_task
+
+    meta = extract_job_metadata(mock_ti, is_failed=True)
+    assert meta is not None
+    assert meta["provider"] == "gcp_bigquery_scan"
+    assert meta.get("allow_unlabeled") is True
+
+
 if __name__ == "__main__":
     try:
         test_extract_job_metadata_v2_mock()

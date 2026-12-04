@@ -22,7 +22,8 @@ def _extract_bigquery_id(ti: object) -> Optional[Dict[str, Any]]:
     try:
         task = getattr(ti, "task", None)
         cfg = getattr(task, "configuration", None) or {}
-        job_ref = cfg.get("jobReference", {}) if isinstance(cfg, dict) else {}
+        raw_ref = cfg.get("jobReference") if isinstance(cfg, dict) else None
+        job_ref = raw_ref if isinstance(raw_ref, dict) else {}
         project_id = _clean_str(getattr(task, "project_id", None)) or _clean_str(job_ref.get("projectId"))
         location = (
             _clean_str(getattr(task, "location", None))

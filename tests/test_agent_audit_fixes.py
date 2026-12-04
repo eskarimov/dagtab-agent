@@ -323,11 +323,21 @@ def test_extract_job_metadata_standard_bq_op_skips_dbt_xcom_pulls():
 # 6. agent/client.py & listener.py fixes
 # ===========================================================================
 
+def _parse_post_body(json_arg=None, data=None):
+    if json_arg is not None:
+        return json_arg
+    if isinstance(data, (bytes, bytearray)):
+        return json.loads(data.decode("utf-8"))
+    if isinstance(data, str):
+        return json.loads(data)
+    return None
+
+
 def test_send_batch_async_does_not_fallback_to_sequential_on_422():
     posted_calls = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
-        posted_calls.append({"url": url, "json": json, "allow_redirects": kwargs.get("allow_redirects")})
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
+        posted_calls.append({"url": url, "json": _parse_post_body(json, data), "allow_redirects": kwargs.get("allow_redirects")})
         mock_resp = MagicMock()
         mock_resp.status_code = 422
         mock_resp.text = "Unprocessable Entity"
@@ -353,8 +363,8 @@ def test_send_batch_async_chunks_over_100_payloads():
     """len(payloads) = 150 dispatches 2 chunked POSTs (100 + 50) to /ingest/batch."""
     posted_calls = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
-        posted_calls.append({"url": url, "json": json})
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
+        posted_calls.append({"url": url, "json": _parse_post_body(json, data)})
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.text = '{"status":"ok"}'
@@ -561,8 +571,8 @@ def test_task_end_clamped_when_before_task_start():
 def test_send_batch_async_splits_by_48kb_and_emits_oversized_single_item():
     posted_calls = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
-        posted_calls.append({"url": url, "json": json, "allow_redirects": kwargs.get("allow_redirects")})
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
+        posted_calls.append({"url": url, "json": _parse_post_body(json, data), "allow_redirects": kwargs.get("allow_redirects")})
         resp = MagicMock()
         resp.status_code = 200
         resp.text = '{"status":"ok"}'
@@ -602,7 +612,7 @@ def test_client_url_normalization_and_whitespace_stripping(monkeypatch):
 
     posted = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
         posted.append((url, headers, kwargs.get("allow_redirects")))
         resp = MagicMock()
         resp.status_code = 200
@@ -661,14 +671,20 @@ def test_principal_prefers_extra_dejson_and_gac_file_without_get_credentials(tmp
     mock_hook.get_credentials.assert_not_called()
 
     # 3. GCE metadata server queried with 0.3s timeout
+    from dagtab_agent.extractors import principal as principal_mod
+
     monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    principal_mod._reset_principal_cache()
     mock_resp = MagicMock()
     mock_resp.status_code = 200
     mock_resp.text = "wi-sa@proj.iam.gserviceaccount.com"
-    with patch("requests.get", return_value=mock_resp) as mock_get:
-        assert _resolve_principal(task) == "wi-sa@proj.iam.gserviceaccount.com"
-        assert mock_get.call_args[1]["timeout"] == 0.3
-        mock_hook.get_credentials.assert_not_called()
+    try:
+        with patch("requests.get", return_value=mock_resp) as mock_get:
+            assert _resolve_principal(task) == "wi-sa@proj.iam.gserviceaccount.com"
+            assert mock_get.call_args[1]["timeout"] == 0.3
+            mock_hook.get_credentials.assert_not_called()
+    finally:
+        principal_mod._reset_principal_cache()
 
 
 def test_listener_skips_empty_dag_id_clamps_fields_and_splits_mixed_fanout():
@@ -783,3 +799,133 @@ def test_containers_word_boundary_and_bq_cli_and_dbt_flags():
         ti_nq.operator = op
         ti_nq.task = None
         assert extract_job_metadata(ti_nq) is None
+
+
+# ===========================================================================
+# 8. Day-1 Reliability Patch regression tests
+# ===========================================================================
+
+def test_gce_metadata_probe_is_cached_on_failure(monkeypatch):
+    """Non-GCP environments must incur at most 1 GCE metadata probe per process (cached on miss)."""
+    import requests
+    from dagtab_agent.extractors import principal as principal_mod
+
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.setenv("GCE_METADATA_HOST", "metadata.test.internal")
+    principal_mod._reset_principal_cache()
+
+    task = MagicMock()
+    task.impersonation_chain = None
+    task.service_account_email = None
+    task.principal_email = None
+    task.gcp_conn_id = "google_cloud_default"
+
+    try:
+        with patch("requests.get", side_effect=requests.exceptions.ConnectionError("unreachable")) as mock_get:
+            assert _resolve_principal(task) is None
+            assert _resolve_principal(task) is None
+            assert mock_get.call_count == 1
+    finally:
+        principal_mod._reset_principal_cache()
+
+
+def test_hook_get_credentials_fallback_respects_semaphore_cap(monkeypatch):
+    """Exhausting _CREDENTIAL_THREAD_SEMAPHORE must prevent spawning uncapped credential threads."""
+    import sys
+    import threading
+    from dagtab_agent.extractors import principal as principal_mod
+
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.setenv("GCE_METADATA_HOST", "metadata.semtest.internal")
+    principal_mod._reset_principal_cache()
+
+    mock_conn = MagicMock()
+    mock_conn.extra_dejson = None  # Force got_connection_extra_dict=False so fallback branch is reached
+    mock_hook = MagicMock()
+    mock_hook.get_connection.return_value = mock_conn
+    mock_hook.get_credentials.return_value = MagicMock(service_account_email="fallback@proj.iam.gserviceaccount.com")
+    mock_mod = MagicMock()
+    mock_mod.GoogleBaseHook = MagicMock(return_value=mock_hook)
+    monkeypatch.setitem(sys.modules, "airflow.providers.google.common.hooks.base_google", mock_mod)
+
+    task = MagicMock()
+    task.impersonation_chain = None
+    task.service_account_email = None
+    task.principal_email = None
+    task.gcp_conn_id = "google_cloud_default"
+
+    # Exhaust all 4 permits of _CREDENTIAL_THREAD_SEMAPHORE
+    acquired = 0
+    try:
+        while principal_mod._CREDENTIAL_THREAD_SEMAPHORE.acquire(blocking=False):
+            acquired += 1
+        assert acquired == 4
+
+        with patch("requests.get", side_effect=OSError("no gce metadata")), \
+             patch.object(threading, "Thread", wraps=threading.Thread) as mock_thread:
+            assert _resolve_principal(task) is None
+            mock_thread.assert_not_called()
+            mock_hook.get_credentials.assert_not_called()
+    finally:
+        for _ in range(acquired):
+            principal_mod._CREDENTIAL_THREAD_SEMAPHORE.release()
+        principal_mod._reset_principal_cache()
+
+
+def test_post_json_safe_handles_non_json_types_and_logs_3xx():
+    """_post_json_safe must serialize non-JSON types via default=str and log 3xx redirects."""
+    from dagtab_agent.client import _post_json_safe
+
+    captured = []
+
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=None):
+        captured.append({
+            "url": url,
+            "data": data,
+            "headers": headers,
+            "timeout": timeout,
+            "allow_redirects": allow_redirects,
+        })
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.text = "ok"
+        resp.headers = {}
+        return resp
+
+    ts = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
+    resp = _post_json_safe(
+        fake_post,
+        "https://api.dagtab.com/api/v1/ingest",
+        {"ts": ts, "dag_id": "d1"},
+        {"Authorization": "Bearer k", "Content-Type": "application/json"},
+        (1.0, 1.2),
+    )
+    assert resp is not None
+    assert len(captured) == 1
+    assert isinstance(captured[0]["data"], bytes)
+    parsed = json.loads(captured[0]["data"].decode("utf-8"))
+    assert parsed["ts"] == str(ts)
+    assert captured[0]["headers"]["Content-Type"] == "application/json"
+    assert captured[0]["allow_redirects"] is False
+
+    # 301 / 302 redirect responses must trigger _safe_agent_log
+    for redirect_code in (301, 302):
+        def fake_redirect_post(url, data=None, headers=None, timeout=None, allow_redirects=None, _code=redirect_code):
+            r = MagicMock()
+            r.status_code = _code
+            r.text = "Moved"
+            r.headers = {"Location": "https://other.example/ingest"}
+            return r
+
+        with patch("dagtab_agent.client._safe_agent_log") as mock_log:
+            r = _post_json_safe(
+                fake_redirect_post,
+                "https://api.dagtab.com/api/v1/ingest",
+                {"dag_id": "d1"},
+                {"Content-Type": "application/json"},
+                (1.0, 1.2),
+            )
+            assert r is not None
+            assert r.status_code == redirect_code
+            mock_log.assert_called_once()
+            assert str(redirect_code) in mock_log.call_args[0][0]

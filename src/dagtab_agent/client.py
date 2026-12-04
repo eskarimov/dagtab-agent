@@ -109,10 +109,23 @@ def _iter_batch_chunks(payloads: List[Any]) -> Iterator[Tuple[int, List[Any]]]:
 
 def _post_json_safe(post_fn, url: str, body: Any, headers: dict, timeout: Tuple[float, float], fallback_statuses: Tuple[int, ...] = ()):
     try:
-        resp = post_fn(url, json=body, headers=headers, timeout=timeout, allow_redirects=False)
+        encoded_body = json.dumps(body, default=str).encode("utf-8")
+        req_headers = dict(headers) if headers is not None else {}
+        if not any(k.lower() == "content-type" for k in req_headers):
+            req_headers["Content-Type"] = "application/json"
+        resp = post_fn(url, data=encoded_body, headers=req_headers, timeout=timeout, allow_redirects=False)
         if resp.status_code in fallback_statuses:
             return resp
-        if resp.status_code >= 400:
+        if 300 <= resp.status_code < 400:
+            location = ""
+            resp_headers = getattr(resp, "headers", None)
+            if resp_headers is not None and callable(getattr(resp_headers, "get", None)):
+                raw_loc = resp_headers.get("Location") or resp_headers.get("location") or ""
+                if isinstance(raw_loc, str):
+                    location = raw_loc
+            loc_suffix = f" -> {location}" if location else ""
+            _safe_agent_log(f"POST {url} received unexpected redirect HTTP {resp.status_code}{loc_suffix}")
+        elif resp.status_code >= 400:
             _safe_agent_log(f"POST {url} returned HTTP {resp.status_code}: {resp.text[:200]}")
         return resp
     except requests.exceptions.ConnectionError:

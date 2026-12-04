@@ -1,3 +1,4 @@
+import json
 import os
 import time
 import threading
@@ -6,16 +7,26 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 
+def _parse_post_body(json_arg=None, data=None):
+    if json_arg is not None:
+        return json_arg
+    if isinstance(data, (bytes, bytearray)):
+        return json.loads(data.decode("utf-8"))
+    if isinstance(data, str):
+        return json.loads(data)
+    return None
+
+
 def test_agent_join_waits_for_request_completion():
     """Verify that send_event is non-blocking (fire-and-forget) and background thread delivers the event."""
     import dagtab_agent.client as agent_client
 
     recorded_events = []
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
         # Simulate network latency of 0.2s
         time.sleep(0.2)
-        recorded_events.append(json)
+        recorded_events.append(_parse_post_body(json, data))
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.text = "ok"
@@ -44,13 +55,14 @@ def test_50_task_dag_produces_50_events():
     persisted_events = []
     lock = threading.Lock()
 
-    def mock_post(url, json=None, headers=None, timeout=None, **kwargs):
+    def mock_post(url, json=None, data=None, headers=None, timeout=None, **kwargs):
         # Simulate variable network latency between 50ms and 600ms
-        task_idx = int(json["task_id"].split("_")[-1])
+        body = _parse_post_body(json, data)
+        task_idx = int(body["task_id"].split("_")[-1])
         latency = 0.05 + (task_idx % 10) * 0.06  # ranges up to 0.59s
         time.sleep(latency)
         with lock:
-            persisted_events.append(json)
+            persisted_events.append(body)
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.text = '{"status":"saved"}'

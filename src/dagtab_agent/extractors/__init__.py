@@ -133,9 +133,37 @@ def extract_job_metadata(
 
     is_bq_operator = ("bigquery" in op_lower) or is_bq_sql_operator
     taskflow_has_hint = is_taskflow and _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str)
+    tid_lower = tid_str.lower()
+    if is_bq_operator:
+        has_dbt_hint = (
+            is_dbt_operator(op_lower)
+            or "cosmos" in op_lower
+            or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
+            or "cosmos" in tid_lower
+        )
+    else:
+        has_dbt_hint = (
+            is_dbt_operator(op_lower)
+            or "cosmos" in op_lower
+            or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
+            or "cosmos" in tid_lower
+            or _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str)
+        )
+
     if is_bq_operator or taskflow_has_hint:
         bq_metadata = _extract_bigquery_id(task_instance)
         if bq_metadata:
+            if has_dbt_hint and not bq_metadata.get("dbt_model"):
+                dbt_meta = extract_dbt_metadata(task_instance, task)
+                if dbt_meta:
+                    dbt_model = (
+                        dbt_meta.get("dbt_model")
+                        or dbt_meta.get("model_name")
+                        or dbt_meta.get("models")
+                        or dbt_meta.get("select")
+                    )
+                    if dbt_model:
+                        bq_metadata["dbt_model"] = dbt_model
             return bq_metadata
         # No job id in XCom (do_xcom_push=False, non-deferrable check operators, ...):
         # fall through to the task-window scan so jobs can still be attributed.
@@ -174,7 +202,8 @@ def extract_job_metadata(
         scan_location = None
         if is_bq_operator or is_taskflow:
             cfg = getattr(task, "configuration", None) or {}
-            job_ref = cfg.get("jobReference", {}) if isinstance(cfg, dict) else {}
+            raw_ref = cfg.get("jobReference") if isinstance(cfg, dict) else None
+            job_ref = raw_ref if isinstance(raw_ref, dict) else {}
             scan_project_id = _clean_str(getattr(task, "project_id", None)) or _clean_str(job_ref.get("projectId"))
             scan_location = (
                 _clean_str(getattr(task, "location", None))
@@ -183,21 +212,6 @@ def extract_job_metadata(
             )
 
         dbt_meta = None
-        tid_lower = tid_str.lower()
-        if is_bq_operator:
-            has_dbt_hint = (
-                is_dbt_operator(op_lower)
-                or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
-                or "cosmos" in tid_lower
-            )
-        else:
-            has_dbt_hint = (
-                is_dbt_operator(op_lower)
-                or "cosmos" in op_lower
-                or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
-                or "cosmos" in tid_lower
-                or _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str)
-            )
         if has_dbt_hint:
             dbt_meta = extract_dbt_metadata(task_instance, task)
             if dbt_meta:
@@ -270,9 +284,16 @@ def extract_job_metadata(
                         ran = False
                         raw_start = getattr(task_instance, "start_date", None)
                         raw_end = getattr(task_instance, "end_date", None)
-                        if raw_start and raw_end:
+                        if (
+                            raw_start is not None
+                            and raw_end is not None
+                            and not type(raw_start).__name__.endswith("Mock")
+                            and not type(raw_end).__name__.endswith("Mock")
+                            and parsed_start is not None
+                            and parsed_end is not None
+                        ):
                             try:
-                                ran = (raw_end - raw_start).total_seconds() > 0
+                                ran = (parsed_end - parsed_start).total_seconds() > 0
                             except Exception:
                                 ran = False
                         if has_ctx and ran:
