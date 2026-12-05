@@ -121,7 +121,6 @@ def _handle_task_completion(
 
 
 class DagTabAgentListener:
-    @never_crash_pipeline(default_return=None)
     def _handle_task_completion(
         self,
         task_instance: object = None,

@@ -4,14 +4,14 @@ import json
 import logging
 import os
 import threading
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 log = logging.getLogger(__name__)
 
 _METADATA_TIMEOUT_SECONDS = 0.3
 _MAX_CREDENTIAL_FILE_BYTES = 65536
 _GCE_METADATA_LOCK = threading.Lock()
-_GCE_METADATA_CACHE: Dict[str, Tuple[bool, Optional[str]]] = {}
+_GCE_METADATA_CACHE: Dict[str, Optional[str]] = {}
 _CREDENTIAL_THREAD_SEMAPHORE = threading.BoundedSemaphore(4)
 
 
@@ -25,9 +25,8 @@ def _probe_gce_metadata_email() -> Optional[str]:
     """Probe the GCE metadata server once per host per process, caching both hits and misses."""
     metadata_host = os.getenv("GCE_METADATA_HOST", "metadata.google.internal").strip() or "metadata.google.internal"
     with _GCE_METADATA_LOCK:
-        cached = _GCE_METADATA_CACHE.get(metadata_host)
-        if cached is not None and cached[0]:
-            return cached[1]
+        if metadata_host in _GCE_METADATA_CACHE:
+            return _GCE_METADATA_CACHE[metadata_host]
 
         email: Optional[str] = None
         try:
@@ -43,7 +42,7 @@ def _probe_gce_metadata_email() -> Optional[str]:
         except Exception:
             email = None
 
-        _GCE_METADATA_CACHE[metadata_host] = (True, email)
+        _GCE_METADATA_CACHE[metadata_host] = email
         return email
 
 

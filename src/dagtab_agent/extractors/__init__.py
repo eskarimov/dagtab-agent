@@ -57,6 +57,15 @@ def _coerce_datetime(val: object) -> Optional[datetime]:
     return None
 
 
+def _pick_dbt_model(dbt_meta: Dict[str, Any]) -> Optional[str]:
+    return (
+        dbt_meta.get("dbt_model")
+        or dbt_meta.get("model_name")
+        or dbt_meta.get("models")
+        or dbt_meta.get("select")
+    )
+
+
 @never_crash_pipeline(default_return=None)
 def extract_job_metadata(
     task_instance: object,
@@ -136,21 +145,12 @@ def extract_job_metadata(
     is_bq_operator = ("bigquery" in op_lower) or is_bq_sql_operator
     taskflow_has_hint = is_taskflow and _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str)
     tid_lower = tid_str.lower()
-    if is_bq_operator:
-        has_dbt_hint = (
-            is_dbt_operator(op_lower)
-            or "cosmos" in op_lower
-            or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
-            or "cosmos" in tid_lower
-        )
-    else:
-        has_dbt_hint = (
-            is_dbt_operator(op_lower)
-            or "cosmos" in op_lower
-            or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
-            or "cosmos" in tid_lower
-            or _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str)
-        )
+    has_dbt_hint = (
+        is_dbt_operator(op_lower)
+        or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
+        or "cosmos" in tid_lower
+        or (not is_bq_operator and _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str))
+    )
 
     if is_bq_operator or taskflow_has_hint:
         bq_metadata = _extract_bigquery_id(task_instance)
@@ -158,12 +158,7 @@ def extract_job_metadata(
             if has_dbt_hint and not bq_metadata.get("dbt_model"):
                 dbt_meta = extract_dbt_metadata(task_instance, task)
                 if dbt_meta:
-                    dbt_model = (
-                        dbt_meta.get("dbt_model")
-                        or dbt_meta.get("model_name")
-                        or dbt_meta.get("models")
-                        or dbt_meta.get("select")
-                    )
+                    dbt_model = _pick_dbt_model(dbt_meta)
                     if dbt_model:
                         bq_metadata["dbt_model"] = dbt_model
             return bq_metadata
@@ -233,12 +228,7 @@ def extract_job_metadata(
             result["location"] = scan_location
 
         if dbt_meta:
-            dbt_model = (
-                dbt_meta.get("dbt_model")
-                or dbt_meta.get("model_name")
-                or dbt_meta.get("models")
-                or dbt_meta.get("select")
-            )
+            dbt_model = _pick_dbt_model(dbt_meta)
             if dbt_model:
                 result["dbt_model"] = dbt_model
             if dbt_meta.get("job_id"):

@@ -4,7 +4,6 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from ..identifiers import (
-    DBT_OPERATOR_KEYWORDS,
     _CAMEL_SPLIT_RE,
     _DBT_IDENTIFIER_RE,
     _clean_str,
