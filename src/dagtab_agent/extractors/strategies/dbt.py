@@ -9,8 +9,8 @@ from ..identifiers import (
     _clean_str,
     _collect_fanout_job_ids,
     _looks_like_job_id,
+    _resolve_qualified_job_id,
     _safe_xcom_pull,
-    _split_qualified_job_id,
 )
 
 log = logging.getLogger(__name__)
@@ -183,12 +183,16 @@ def extract_dbt_metadata(task_instance: object, task: Optional[object] = None) -
                 for key in xcom_keys:
                     val = _safe_xcom_pull(task_instance, key, is_mapped)
                     if isinstance(val, str) and _looks_like_job_id(val):
-                        p, l, jid = _split_qualified_job_id(val)
+                        p, l, jid = _resolve_qualified_job_id(
+                            val,
+                            default_project=metadata.get("project_id"),
+                            default_location=metadata.get("location"),
+                        )
                         if jid:
                             metadata["job_id"] = jid
-                            if p and "project_id" not in metadata:
+                            if p:
                                 metadata["project_id"] = p
-                            if l and "location" not in metadata:
+                            if l:
                                 metadata["location"] = l
                             break
                     elif isinstance(val, (list, tuple, set)):
@@ -199,9 +203,9 @@ def extract_dbt_metadata(task_instance: object, task: Optional[object] = None) -
                             location=metadata.get("location"),
                         )
                         if fanout_meta:
-                            if fanout_meta.get("project_id") and "project_id" not in metadata:
+                            if fanout_meta.get("project_id"):
                                 metadata["project_id"] = fanout_meta["project_id"]
-                            if fanout_meta.get("location") and "location" not in metadata:
+                            if fanout_meta.get("location"):
                                 metadata["location"] = fanout_meta["location"]
                             if "job_id" in fanout_meta:
                                 metadata["job_id"] = fanout_meta["job_id"]
@@ -215,12 +219,16 @@ def extract_dbt_metadata(task_instance: object, task: Optional[object] = None) -
         if "job_id" not in metadata and "job_ids" not in metadata:
             task_job_id = _clean_str(getattr(task, "job_id", None)) or _clean_str(getattr(task, "bigquery_job_id", None))
             if task_job_id and _looks_like_job_id(task_job_id):
-                p, l, jid = _split_qualified_job_id(task_job_id)
+                p, l, jid = _resolve_qualified_job_id(
+                    task_job_id,
+                    default_project=metadata.get("project_id"),
+                    default_location=metadata.get("location"),
+                )
                 if jid:
                     metadata["job_id"] = jid
-                    if p and "project_id" not in metadata:
+                    if p:
                         metadata["project_id"] = p
-                    if l and "location" not in metadata:
+                    if l:
                         metadata["location"] = l
 
         return metadata if metadata else None

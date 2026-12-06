@@ -80,8 +80,8 @@ def _get_single_api_url(api_url: str) -> str:
 
 
 def _compute_timeout(budget: float) -> Tuple[float, float]:
-    connect_timeout = min(DEFAULT_REQUEST_TIMEOUT[0], budget * 0.45)
-    read_timeout = min(DEFAULT_REQUEST_TIMEOUT[1], max(0.1, budget - connect_timeout))
+    connect_timeout = min(DEFAULT_REQUEST_TIMEOUT[0], max(0.01, budget * 0.45))
+    read_timeout = min(DEFAULT_REQUEST_TIMEOUT[1], max(0.01, budget - connect_timeout))
     return (connect_timeout, read_timeout)
 
 

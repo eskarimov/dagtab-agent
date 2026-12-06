@@ -1,10 +1,14 @@
+from datetime import datetime, timedelta, timezone
 import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from dagtab_agent.extractors import identifiers, principal
+from dagtab_agent.client import _compute_timeout
+from dagtab_agent.extractors import extract_job_metadata, identifiers, principal
+from dagtab_agent.extractors.strategies import bigquery as bq_strat
 from dagtab_agent.extractors.strategies import containers
+from dagtab_agent.extractors.strategies import dbt as dbt_strat
 
 
 def test_gce_metadata_probe_bounds_blocking_dns_and_caches_miss():
@@ -69,3 +73,130 @@ def test_collect_attr_texts_bounds_per_attr_and_total_bytes():
     texts = containers._collect_attr_texts(task, ("bash_command", "sql", "op_kwargs"))
     assert sum(len(t) for t in texts) <= containers._MAX_TOTAL_ATTR_BYTES
     assert all("bigquery" not in t for t in texts)
+
+
+def test_qualified_job_id_overrides_task_default_project_and_location_in_bq_and_dbt():
+    task = SimpleNamespace(
+        operator_name="BigQueryInsertJobOperator",
+        project_id="proj-a",
+        location="US",
+        job_id="proj-b:EU.job_cross_1234",
+    )
+    ti = SimpleNamespace(task=task, task_id="t1", xcom_pull=lambda **kw: None)
+    meta = bq_strat._extract_bigquery_id(ti)
+    assert meta["job_id"] == "job_cross_1234"
+    assert meta["project_id"] == "proj-b"
+    assert meta["location"] == "EU"
+
+    dbt_task = SimpleNamespace(
+        operator_name="DbtRunOperator",
+        project_id="proj-a",
+        location="US",
+        job_id="proj-b:EU.dbt_job_5678",
+    )
+    dbt_ti = SimpleNamespace(task=dbt_task, task_id="t2", xcom_pull=lambda **kw: None)
+    dbt_meta = dbt_strat.extract_dbt_metadata(dbt_ti, dbt_task)
+    assert dbt_meta["job_id"] == "dbt_job_5678"
+    assert dbt_meta["project_id"] == "proj-b"
+    assert dbt_meta["location"] == "EU"
+
+
+def test_airflow3_failed_bq_task_without_end_date_sets_allow_unlabeled():
+    task = SimpleNamespace(
+        operator_name="BigQueryInsertJobOperator",
+        project_id="proj-a",
+        configuration={"query": {"query": "SELECT 1"}},
+    )
+    # Airflow 3.x RuntimeTaskInstance omits end_date on failure
+    ti = SimpleNamespace(
+        task=task,
+        task_id="bq_fail",
+        start_date=datetime.now(timezone.utc) - timedelta(seconds=10),
+        xcom_pull=lambda **kw: None,
+    )
+    meta = extract_job_metadata(ti, task=task, is_failed=True)
+    assert meta is not None
+    assert meta["provider"] == "gcp_bigquery_scan"
+    assert meta.get("allow_unlabeled") is True
+
+
+def test_compute_timeout_never_exceeds_small_budget():
+    for budget in (0.11, 0.15, 0.18, 0.5, 2.0):
+        c, r = _compute_timeout(budget)
+        assert c > 0 and r > 0
+        assert c + r <= budget + 1e-9
+
+
+def test_extract_job_metadata_calls_hint_helper_at_most_once():
+    task = SimpleNamespace(operator_name="BashOperator", bash_command="bq query 'SELECT 1'")
+    ti = SimpleNamespace(
+        task=task,
+        task_id="run_bq_cli",
+        start_date=datetime.now(timezone.utc) - timedelta(seconds=5),
+        end_date=datetime.now(timezone.utc),
+    )
+    with patch("dagtab_agent.extractors._has_bq_or_dbt_hint", return_value=True) as mock_hint:
+        extract_job_metadata(ti, task=task)
+    assert mock_hint.call_count <= 1
+
+
+def test_qualified_job_id_overrides_defaults_across_xcom_fanout_and_listener():
+    # Single-entry fanout in identifiers._collect_fanout_job_ids
+    fanout = identifiers._collect_fanout_job_ids(
+        ["proj-b:EU.job_fanout_1"],
+        identifiers._looks_like_job_id,
+        project_id="proj-a",
+        location="US",
+    )
+    assert fanout == {"job_id": "job_fanout_1", "project_id": "proj-b", "location": "EU"}
+
+    # BigQuery XCom single-id
+    bq_task = SimpleNamespace(
+        operator_name="BigQueryInsertJobOperator",
+        project_id="proj-a",
+        location="US",
+    )
+    bq_ti = SimpleNamespace(
+        task=bq_task,
+        task_id="t_xcom",
+        xcom_pull=lambda **kw: "proj-b:EU.job_xcom_1" if kw.get("key") == "job_id" else None,
+    )
+    assert bq_strat._extract_bigquery_id(bq_ti) == {
+        "provider": "gcp_bigquery",
+        "job_id": "job_xcom_1",
+        "project_id": "proj-b",
+        "location": "EU",
+    }
+
+    # dbt XCom single-id and single-entry fanout
+    for xcom_val in ("proj-b:EU.dbt_xcom_1", ["proj-b:EU.dbt_xcom_1"]):
+        dbt_task = SimpleNamespace(operator_name="DbtRunOperator", project_id="proj-a", location="US")
+        dbt_ti = SimpleNamespace(
+            task=dbt_task,
+            task_id="t_dbt_xcom",
+            xcom_pull=lambda v=xcom_val, **kw: v if kw.get("key") == "job_id" else None,
+        )
+        meta = dbt_strat.extract_dbt_metadata(dbt_ti, dbt_task)
+        assert meta["job_id"] == "dbt_xcom_1"
+        assert meta["project_id"] == "proj-b"
+        assert meta["location"] == "EU"
+
+    # Listener single qualified job_id branch
+    from dagtab_agent import listener
+
+    sent = []
+    ti = SimpleNamespace(dag_id="d1", task_id="t1", start_date=datetime.now(timezone.utc))
+    raw_meta = {
+        "provider": "gcp_bigquery",
+        "job_id": "proj-b:EU.job_listener_1",
+        "project_id": "proj-a",
+        "location": "US",
+    }
+    with patch.object(listener, "extract_job_metadata", return_value=raw_meta), patch.object(
+        listener, "send_event", side_effect=lambda p: sent.append(p)
+    ):
+        listener._handle_task_completion(ti, hook_name="on_task_instance_success")
+    assert len(sent) == 1
+    assert sent[0]["cloud_metadata"]["job_id"] == "job_listener_1"
+    assert sent[0]["cloud_metadata"]["project_id"] == "proj-b"
+    assert sent[0]["cloud_metadata"]["location"] == "EU"

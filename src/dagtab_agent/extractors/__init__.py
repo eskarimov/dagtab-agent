@@ -25,6 +25,7 @@ from .identifiers import (
     _clean_str,
     _is_valid_bq_job_id,
     _looks_like_job_id,
+    _resolve_qualified_job_id,
     _safe_xcom_pull,
     _split_qualified_job_id,
 )
@@ -143,13 +144,21 @@ def extract_job_metadata(
     tid_str = ti_task_id if isinstance(ti_task_id, str) else ""
 
     is_bq_operator = ("bigquery" in op_lower) or is_bq_sql_operator
-    taskflow_has_hint = is_taskflow and _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str)
+    has_generic_hint: Optional[bool] = None
+
+    def _get_generic_hint() -> bool:
+        nonlocal has_generic_hint
+        if has_generic_hint is None:
+            has_generic_hint = _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str)
+        return has_generic_hint
+
+    taskflow_has_hint = is_taskflow and _get_generic_hint()
     tid_lower = tid_str.lower()
     has_dbt_hint = (
         is_dbt_operator(op_lower)
         or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
         or "cosmos" in tid_lower
-        or (not is_bq_operator and _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str))
+        or (not is_bq_operator and _get_generic_hint())
     )
 
     if is_bq_operator or taskflow_has_hint:
@@ -175,7 +184,7 @@ def extract_job_metadata(
             if is_taskflow:
                 if not taskflow_has_hint:
                     return None
-            elif not _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str):
+            elif not _get_generic_hint():
                 return None
 
     # Fallback: report the task window for INFORMATION_SCHEMA scanning.
@@ -275,10 +284,8 @@ def extract_job_metadata(
                                 has_ctx = True
                         ran = False
                         raw_start = getattr(task_instance, "start_date", None)
-                        raw_end = getattr(task_instance, "end_date", None)
                         if (
                             isinstance(raw_start, (datetime, str))
-                            and isinstance(raw_end, (datetime, str))
                             and parsed_start is not None
                             and parsed_end is not None
                         ):
@@ -313,6 +320,7 @@ __all__ = [
     "_clean_str",
     "_is_valid_bq_job_id",
     "_looks_like_job_id",
+    "_resolve_qualified_job_id",
     "_split_qualified_job_id",
     "_extract_bigquery_id",
     "_resolve_principal",

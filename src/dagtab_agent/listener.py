@@ -7,7 +7,11 @@ try:
 except ImportError:
     def hookimpl(func):
         return func
-from dagtab_agent.extractors import _split_qualified_job_id, extract_job_metadata
+from dagtab_agent.extractors import (
+    _resolve_qualified_job_id,
+    _split_qualified_job_id,
+    extract_job_metadata,
+)
 from dagtab_agent.client import (
     DEFAULT_JOIN_TIMEOUT,
     send_event,
@@ -106,12 +110,16 @@ def _handle_task_completion(
             thread = send_event(payloads[0])
     else:
         if isinstance(clean_meta.get("job_id"), str):
-            split_p, split_l, clean_id = _split_qualified_job_id(clean_meta["job_id"])
-            if split_p and not clean_meta.get("project_id"):
-                clean_meta["project_id"] = split_p[:128]
-            if split_l and not clean_meta.get("location"):
-                clean_meta["location"] = split_l[:64]
-            if split_p or split_l:
+            resolved_p, resolved_l, clean_id = _resolve_qualified_job_id(
+                clean_meta["job_id"],
+                default_project=clean_meta.get("project_id"),
+                default_location=clean_meta.get("location"),
+            )
+            if isinstance(resolved_p, str) and resolved_p:
+                clean_meta["project_id"] = resolved_p[:128]
+            if isinstance(resolved_l, str) and resolved_l:
+                clean_meta["location"] = resolved_l[:64]
+            if clean_id:
                 clean_meta["job_id"] = clean_id[:1153]
         log.debug(f"Cost Agent: Sending payload: {payload}")
         thread = send_event(payload)

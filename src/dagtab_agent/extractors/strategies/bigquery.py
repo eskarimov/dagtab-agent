@@ -8,8 +8,8 @@ from ..identifiers import (
     _collect_fanout_job_ids,
     _is_valid_bq_job_id,
     _looks_like_job_id,
+    _resolve_qualified_job_id,
     _safe_xcom_pull,
-    _split_qualified_job_id,
 )
 
 log = logging.getLogger(__name__)
@@ -64,16 +64,16 @@ def _extract_bigquery_id(ti: object) -> Optional[Dict[str, Any]]:
 
             if validator(job_id):
                 final_job_id = str(job_id).strip()
-                split_p, split_l, clean_id = _split_qualified_job_id(final_job_id)
-                if not project_id and split_p:
-                    project_id = split_p
-                if not location and split_l:
-                    location = split_l
+                resolved_project, resolved_location, clean_id = _resolve_qualified_job_id(
+                    final_job_id,
+                    default_project=project_id,
+                    default_location=location,
+                )
                 return {
                     "provider": "gcp_bigquery",
                     "job_id": clean_id,
-                    "project_id": project_id,
-                    "location": location,
+                    "project_id": resolved_project,
+                    "location": resolved_location,
                 }
 
         # Fallback to in-memory operator job ID attribute
@@ -86,16 +86,16 @@ def _extract_bigquery_id(ti: object) -> Optional[Dict[str, Any]]:
                 return {"provider": "gcp_bigquery", **fanout_meta}
         elif _is_valid_bq_job_id(fallback_job_id):
             stripped_item = str(fallback_job_id).strip()
-            split_p, split_l, clean_id = _split_qualified_job_id(stripped_item)
-            if not project_id and split_p:
-                project_id = split_p
-            if not location and split_l:
-                location = split_l
+            resolved_project, resolved_location, clean_id = _resolve_qualified_job_id(
+                stripped_item,
+                default_project=project_id,
+                default_location=location,
+            )
             return {
                 "provider": "gcp_bigquery",
                 "job_id": clean_id,
-                "project_id": project_id,
-                "location": location,
+                "project_id": resolved_project,
+                "location": resolved_location,
             }
     except Exception as e:
         log.debug(f"Could not extract BQ ID for {getattr(ti, 'task_id', None)}: {e}")

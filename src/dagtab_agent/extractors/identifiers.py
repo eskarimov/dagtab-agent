@@ -112,6 +112,16 @@ def _split_qualified_job_id(val: str) -> Tuple[Optional[str], Optional[str], str
     return None, None, s
 
 
+def _resolve_qualified_job_id(
+    raw_job_id: str,
+    default_project: Optional[str] = None,
+    default_location: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str], str]:
+    """Resolves a potentially qualified job_id, letting explicit project/location override defaults."""
+    split_p, split_l, clean_id = _split_qualified_job_id(raw_job_id)
+    return split_p or default_project, split_l or default_location, clean_id
+
+
 def _looks_like_unqualified_job_id(val: str) -> bool:
     if not isinstance(val, str):
         return False
@@ -215,8 +225,8 @@ def _collect_fanout_job_ids(
         _, split_p, split_l, clean_id = entries[0]
         return {
             "job_id": clean_id,
-            "project_id": project_id or split_p,
-            "location": location or split_l,
+            "project_id": split_p or project_id,
+            "location": split_l or location,
         }
 
     distinct_projects = {p for _, p, _, _ in entries if p}
