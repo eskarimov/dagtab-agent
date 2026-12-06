@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import threading
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -13,12 +13,42 @@ _MAX_CREDENTIAL_FILE_BYTES = 65536
 _GCE_METADATA_LOCK = threading.Lock()
 _GCE_METADATA_CACHE: Dict[str, Optional[str]] = {}
 _CREDENTIAL_THREAD_SEMAPHORE = threading.BoundedSemaphore(4)
+_METADATA_THREAD_SEMAPHORE = threading.BoundedSemaphore(4)
 
 
 def _reset_principal_cache() -> None:
     """Clear the process-level GCE metadata probe cache (intended for tests)."""
     with _GCE_METADATA_LOCK:
         _GCE_METADATA_CACHE.clear()
+
+
+def _run_bounded_probe(
+    fn: Callable[[], Optional[str]],
+    *,
+    timeout: float,
+    semaphore: threading.BoundedSemaphore,
+) -> Tuple[bool, Optional[str]]:
+    """Run a potentially blocking probe in a bounded daemon thread, returning (probe_ran, value)."""
+    if not semaphore.acquire(blocking=False):
+        return False, None
+    result_box: List[Optional[str]] = []
+
+    def _runner() -> None:
+        try:
+            result_box.append(fn())
+        except Exception:
+            pass
+        finally:
+            semaphore.release()
+
+    try:
+        thread = threading.Thread(target=_runner, daemon=True)
+        thread.start()
+    except Exception:
+        semaphore.release()
+        return False, None
+    thread.join(timeout=timeout)
+    return True, (result_box[0] if result_box else None)
 
 
 def _probe_gce_metadata_email() -> Optional[str]:
@@ -28,22 +58,28 @@ def _probe_gce_metadata_email() -> Optional[str]:
         if metadata_host in _GCE_METADATA_CACHE:
             return _GCE_METADATA_CACHE[metadata_host]
 
-        email: Optional[str] = None
-        try:
-            import requests
-            resp = requests.get(
-                f"http://{metadata_host}/computeMetadata/v1/instance/service-accounts/default/email",
-                headers={"Metadata-Flavor": "Google"},
-                timeout=_METADATA_TIMEOUT_SECONDS,
-                allow_redirects=False,
-            )
-            if getattr(resp, "status_code", None) == 200:
-                email = _valid_email(getattr(resp, "text", None))
-        except Exception:
-            email = None
+    def _fetch_metadata_email() -> Optional[str]:
+        import requests
 
-        _GCE_METADATA_CACHE[metadata_host] = email
-        return email
+        resp = requests.get(
+            f"http://{metadata_host}/computeMetadata/v1/instance/service-accounts/default/email",
+            headers={"Metadata-Flavor": "Google"},
+            timeout=_METADATA_TIMEOUT_SECONDS,
+            allow_redirects=False,
+        )
+        if getattr(resp, "status_code", None) == 200:
+            return _valid_email(getattr(resp, "text", None))
+        return None
+
+    probe_ran, email = _run_bounded_probe(
+        _fetch_metadata_email,
+        timeout=_METADATA_TIMEOUT_SECONDS,
+        semaphore=_METADATA_THREAD_SEMAPHORE,
+    )
+    if probe_ran:
+        with _GCE_METADATA_LOCK:
+            _GCE_METADATA_CACHE[metadata_host] = email
+    return email
 
 
 def _valid_email(val: object) -> Optional[str]:
@@ -165,29 +201,17 @@ def _resolve_principal(task: object) -> Optional[str]:
             return email
 
         if hook is not None and not got_connection_extra_dict and callable(getattr(hook, "get_credentials", None)):
-            if _CREDENTIAL_THREAD_SEMAPHORE.acquire(blocking=False):
-                result_box: List[str] = []
+            def _fetch_hook_creds() -> Optional[str]:
+                creds = hook.get_credentials()
+                return _valid_email(getattr(creds, "service_account_email", None))
 
-                def _fetch_hook_creds() -> None:
-                    try:
-                        creds = hook.get_credentials()
-                        cand = _valid_email(getattr(creds, "service_account_email", None))
-                        if cand:
-                            result_box.append(cand)
-                    except Exception:
-                        pass
-                    finally:
-                        _CREDENTIAL_THREAD_SEMAPHORE.release()
-
-                try:
-                    thread = threading.Thread(target=_fetch_hook_creds, daemon=True)
-                    thread.start()
-                except Exception:
-                    _CREDENTIAL_THREAD_SEMAPHORE.release()
-                    raise
-                thread.join(timeout=_METADATA_TIMEOUT_SECONDS)
-                if result_box:
-                    return result_box[0]
+            _, email = _run_bounded_probe(
+                _fetch_hook_creds,
+                timeout=_METADATA_TIMEOUT_SECONDS,
+                semaphore=_CREDENTIAL_THREAD_SEMAPHORE,
+            )
+            if email:
+                return email
     except Exception as e:
         log.debug(f"Failed to resolve execution principal: {e}")
     return None

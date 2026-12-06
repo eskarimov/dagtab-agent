@@ -860,7 +860,7 @@ def test_hook_get_credentials_fallback_respects_semaphore_cap(monkeypatch):
             acquired += 1
         assert acquired == 4
 
-        with patch("requests.get", side_effect=OSError("no gce metadata")), \
+        with patch.object(principal_mod, "_probe_gce_metadata_email", return_value=None), \
              patch.object(threading, "Thread", wraps=threading.Thread) as mock_thread:
             assert _resolve_principal(task) is None
             mock_thread.assert_not_called()

@@ -10,6 +10,7 @@ _BQ_JOB_ID_RE = re.compile(
     r"^(?:[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}:[a-zA-Z0-9_-]{1,64}\.)?[a-zA-Z0-9_-]{1,1024}$"
 )
 _MAX_FANOUT_JOB_IDS = 50
+_MAX_FANOUT_ITEMS_INSPECTED = 500
 
 _KNOWN_JOB_PREFIXES = (
     "airflow_",
@@ -188,7 +189,11 @@ def _collect_fanout_job_ids(
     """Deduplicate fanout job IDs (order-preserving) before capping at _MAX_FANOUT_JOB_IDS."""
     entries: List[Tuple[str, Optional[str], Optional[str], str]] = []
     seen = set()
+    inspected = 0
     for item in items:
+        if inspected >= _MAX_FANOUT_ITEMS_INSPECTED:
+            break
+        inspected += 1
         if not validator(item):
             continue
         stripped_item = str(item).strip()

@@ -27,45 +27,86 @@ def _text_has_bq_or_dbt_hint(text: str) -> bool:
     )
 
 
+_MAX_ATTR_COLLECTION_ITEMS = 64
+_MAX_ATTR_TEXT_BYTES = 8192
+_MAX_TOTAL_ATTR_BYTES = 16384
+
+
 def _collect_attr_texts(task: object, attrs: Tuple[str, ...], include_callables: bool = False) -> List[str]:
     concrete_texts: List[str] = []
+    total_bytes = 0
     for attr in attrs:
+        if total_bytes >= _MAX_TOTAL_ATTR_BYTES:
+            break
         val = getattr(task, attr, None)
-        if isinstance(val, str) and val.strip():
-            concrete_texts.append(val.strip().lower())
+        remaining = min(_MAX_ATTR_TEXT_BYTES, _MAX_TOTAL_ATTR_BYTES - total_bytes)
+        if remaining <= 0:
+            break
+        if isinstance(val, str):
+            clipped = val[:remaining].strip().lower()
+            if clipped:
+                concrete_texts.append(clipped)
+                total_bytes += len(clipped)
         elif isinstance(val, (list, tuple, set)) and val:
-            tokens = []
-            for x in val:
-                if isinstance(x, str) and x.strip():
-                    tokens.append(x.strip().lower())
+            tokens: List[str] = []
+            attr_bytes = 0
+            for idx, x in enumerate(val):
+                if idx >= _MAX_ATTR_COLLECTION_ITEMS or attr_bytes >= remaining:
+                    break
+                if isinstance(x, str):
+                    clipped = x[: remaining - attr_bytes].strip().lower()
+                    if clipped:
+                        tokens.append(clipped)
+                        attr_bytes += len(clipped) + 1
                 elif x is not None:
-                    name = getattr(x, "name", None)
-                    if isinstance(name, str) and name.strip():
-                        tokens.append(name.strip().lower())
-                    value = getattr(x, "value", None)
-                    if isinstance(value, str) and value.strip():
-                        tokens.append(value.strip().lower())
+                    for sub_attr in ("name", "value"):
+                        if attr_bytes >= remaining:
+                            break
+                        sub_val = getattr(x, sub_attr, None)
+                        if isinstance(sub_val, str):
+                            clipped = sub_val[: remaining - attr_bytes].strip().lower()
+                            if clipped:
+                                tokens.append(clipped)
+                                attr_bytes += len(clipped) + 1
             if tokens:
-                concrete_texts.append(" ".join(tokens))
+                joined = " ".join(tokens)[:remaining]
+                if joined:
+                    concrete_texts.append(joined)
+                    total_bytes += len(joined)
         elif isinstance(val, dict) and val:
             tokens = []
-            for k, v in val.items():
-                pair = []
-                if isinstance(k, str) and k.strip():
-                    pair.append(k.strip().lower())
-                if isinstance(v, str) and v.strip():
-                    pair.append(v.strip().lower())
+            attr_bytes = 0
+            for idx, (k, v) in enumerate(val.items()):
+                if idx >= _MAX_ATTR_COLLECTION_ITEMS or attr_bytes >= remaining:
+                    break
+                pair: List[str] = []
+                for part in (k, v):
+                    if attr_bytes >= remaining:
+                        break
+                    if isinstance(part, str):
+                        clipped = part[: remaining - attr_bytes].strip().lower()
+                        if clipped:
+                            pair.append(clipped)
+                            attr_bytes += len(clipped) + 1
                 if pair:
                     tokens.append(" ".join(pair))
             if tokens:
-                concrete_texts.append(" ".join(tokens))
+                joined = " ".join(tokens)[:remaining]
+                if joined:
+                    concrete_texts.append(joined)
+                    total_bytes += len(joined)
         elif include_callables and callable(val):
             func_name = getattr(val, "__name__", None)
             if isinstance(func_name, str) and func_name and not func_name.startswith("<"):
-                concrete_texts.append(func_name.lower())
+                clipped = func_name[:remaining].lower()
+                concrete_texts.append(clipped)
+                total_bytes += len(clipped)
+                remaining = min(_MAX_ATTR_TEXT_BYTES, _MAX_TOTAL_ATTR_BYTES - total_bytes)
             func_doc = getattr(val, "__doc__", None)
-            if isinstance(func_doc, str) and func_doc:
-                concrete_texts.append(func_doc.lower())
+            if remaining > 0 and isinstance(func_doc, str) and func_doc:
+                clipped = func_doc[:remaining].lower()
+                concrete_texts.append(clipped)
+                total_bytes += len(clipped)
     return concrete_texts
 
 
