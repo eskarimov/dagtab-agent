@@ -250,7 +250,7 @@ def send_event(payload, session=None):
     api_key, _, api_url, _ = _get_config()
 
     if not api_key:
-        log.debug("DagTab Agent: Plugin disabled (no DAGTAB_API_KEY found)")
+        _safe_agent_log("DagTab Agent: Plugin disabled (no DAGTAB_API_KEY found)", level="debug")
         return None
 
     return _spawn_send_thread(_send_async, (payload, api_key, api_url, session), label="event")
@@ -278,7 +278,7 @@ def send_events_batch(payloads, api_key=None, api_url=None, session=None):
     url = clean_url or conf_url
 
     if not key:
-        log.debug("DagTab Agent: Plugin disabled (no DAGTAB_API_KEY found)")
+        _safe_agent_log("DagTab Agent: Plugin disabled (no DAGTAB_API_KEY found)", level="debug")
         return None
 
     # Self-limiting execution deadline inside the background thread
@@ -327,11 +327,20 @@ def diagnose():
     print(f"  Testing connection to {diagnose_url} ...")
     try:
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        resp = requests.get(diagnose_url, headers=headers, timeout=5)
+        resp = requests.get(diagnose_url, headers=headers, timeout=5, allow_redirects=False)
 
         print(f"  HTTP {resp.status_code}")
         if resp.status_code < 300:
             print("  ✅ Connection OK - API key is active and healthy")
+        elif 300 <= resp.status_code < 400:
+            location = ""
+            resp_headers = getattr(resp, "headers", None)
+            if resp_headers is not None and callable(getattr(resp_headers, "get", None)):
+                raw_loc = resp_headers.get("Location") or resp_headers.get("location") or ""
+                if isinstance(raw_loc, str):
+                    location = raw_loc
+            loc_suffix = f" -> {location}" if location else ""
+            print(f"  ⚠️  Unexpected redirect (HTTP {resp.status_code}{loc_suffix}) — redirects are disabled to protect your API key; check DAGTAB_API_URL")
         elif resp.status_code == 401:
             print("  ❌ Authentication failed — invalid or revoked API key")
         elif resp.status_code == 403:

@@ -112,7 +112,11 @@ def extract_job_metadata(
         or "decoratedoperator" in task_cls_name.lower()
     )
 
-    if any(skip in op_lower for skip in _SCAN_SKIP_KEYWORDS):
+    if any(
+        skip in op_lower
+        and not (skip == "branch" and ("sql" in op_lower or "bigquery" in op_lower))
+        for skip in _SCAN_SKIP_KEYWORDS
+    ):
         return None
 
     if any(non_q in op_lower for non_q in NON_QUERY_BQ_OPERATORS):
@@ -209,8 +213,13 @@ def extract_job_metadata(
 
         parsed_start = _coerce_datetime(task_start)
         parsed_end = _coerce_datetime(task_end)
-        if parsed_start is not None and parsed_end is not None and parsed_end < parsed_start:
-            task_end = task_start if isinstance(task_start, datetime) else parsed_start
+        if parsed_start is not None and parsed_end is not None:
+            if parsed_end < parsed_start:
+                task_end = task_start if isinstance(task_start, datetime) else parsed_start
+                parsed_end = parsed_start
+            elif parsed_end - parsed_start > timedelta(hours=24):
+                task_start = parsed_end - timedelta(hours=24)
+                parsed_start = task_start
 
         scan_project_id = None
         scan_location = None

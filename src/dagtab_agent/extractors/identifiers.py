@@ -76,7 +76,9 @@ _BQ_DBT_HINTS = (
 )
 _BQ_HINT_KEYWORDS = _BQ_DBT_HINTS
 
-# Operators that never execute BigQuery queries and should not trigger scans
+# Operators that never execute BigQuery queries and should not trigger scans.
+# Note: "branch" is only skipped when the operator name does not also mention
+# "sql" or "bigquery" (so BranchSQLOperator and BigQueryBranchOperator are inspected).
 _SCAN_SKIP_KEYWORDS = (
     "empty", "dummy", "sensor", "branch", "trigger", "wait", "shortcircuit", "latestonly"
 )

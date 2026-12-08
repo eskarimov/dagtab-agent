@@ -3,6 +3,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 
@@ -14,6 +15,7 @@ from dagtab_agent.client import (
     _get_single_api_url,
     _send_async,
     _send_batch_async,
+    diagnose,
     send_events_batch,
 )
 from dagtab_agent.extractors import (
@@ -930,3 +932,131 @@ def test_post_json_safe_handles_non_json_types_and_logs_3xx():
             assert r.status_code == redirect_code
             mock_log.assert_called_once()
             assert str(redirect_code) in mock_log.call_args[0][0]
+
+
+# ===========================================================================
+# 9. Launch-readiness hardening: BranchSQL, 24h scan clamp, metadata strip,
+#    post-split job_id clamp, and diagnose() redirect safety
+# ===========================================================================
+
+def _make_ti(task=None, xcom=None, start_date=None, end_date=None, task_id="test_task", dag_id="test_dag", state=None):
+    xcom_map = dict(xcom or {})
+
+    def _xcom_pull(task_ids=None, key=None, **kwargs):
+        return xcom_map.get(key)
+
+    return SimpleNamespace(
+        task=task,
+        task_id=task_id,
+        dag_id=dag_id,
+        start_date=start_date,
+        end_date=end_date,
+        state=state,
+        xcom_pull=_xcom_pull,
+    )
+
+
+def test_branch_sql_operator_with_bq_conn_is_not_skipped():
+    task = SimpleNamespace(operator_name="BranchSQLOperator", conn_id="google_cloud_default", sql="SELECT 1")
+    ti = _make_ti(task=task, xcom={"job_id": "bqjob_branch_1"})
+    meta = extract_job_metadata(ti, task=task)
+    assert meta is not None and meta["job_id"] == "bqjob_branch_1"
+
+    bq_branch = SimpleNamespace(operator_name="BigQueryBranchOperator")
+    ti_bq = _make_ti(task=bq_branch, xcom={"job_id": "bqjob_branch_2"})
+    meta_bq = extract_job_metadata(ti_bq, task=bq_branch)
+    assert meta_bq is not None and meta_bq["job_id"] == "bqjob_branch_2"
+
+    for skipped_op in ("BranchPythonOperator", "BranchDateTimeOperator"):
+        skipped_task = SimpleNamespace(operator_name=skipped_op)
+        ti_skip = _make_ti(task=skipped_task, xcom={"job_id": "bqjob_should_skip"})
+        assert extract_job_metadata(ti_skip, task=skipped_task) is None
+
+
+def test_scan_window_clamped_to_24_hours():
+    end = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    start = end - timedelta(hours=30)
+    task = SimpleNamespace(operator_name="DbtRunOperator")
+    ti = _make_ti(task=task, start_date=start, end_date=end)
+    meta = extract_job_metadata(ti, task=task)
+    assert meta is not None
+    assert datetime.fromisoformat(meta["task_end"]) - datetime.fromisoformat(meta["task_start"]) <= timedelta(hours=24)
+    assert datetime.fromisoformat(meta["task_start"]) == end - timedelta(hours=24)
+
+    # Failed BQ execution task with 30h window still gets clamped to 24h and keeps parsed_start in sync
+    bq_task = SimpleNamespace(operator_name="BigQueryInsertJobOperator", configuration={"query": {"query": "SELECT 1"}})
+    ti_failed = _make_ti(task=bq_task, start_date=start, end_date=end, state="failed")
+    meta_failed = extract_job_metadata(ti_failed, task=bq_task, is_failed=True)
+    assert meta_failed is not None
+    assert datetime.fromisoformat(meta_failed["task_end"]) - datetime.fromisoformat(meta_failed["task_start"]) == timedelta(hours=24)
+    assert meta_failed.get("allow_unlabeled") is True
+
+
+def test_sanitize_strips_fields_and_listener_clamps_unqualified_job_id_post_split(monkeypatch):
+    from dagtab_agent.listener import _sanitize_cloud_metadata
+
+    cleaned = _sanitize_cloud_metadata({"project_id": "  my-proj  ", "location": "  EU  ", "dbt_model": "   "})
+    assert cleaned["project_id"] == "my-proj" and cleaned["location"] == "EU"
+    assert "dbt_model" not in cleaned
+
+    # Verify qualified job_id with 1024-char short ID (> 1024 total) is NOT truncated before splitting,
+    # and unqualified job_id > 1024 chars is clamped to 1024 after _resolve_qualified_job_id / _split_qualified_job_id
+    sent = []
+    monkeypatch.setattr("dagtab_agent.listener.send_event", lambda p: sent.append(p) or None)
+    monkeypatch.setattr(
+        "dagtab_agent.listener.extract_job_metadata",
+        lambda ti, **kw: {"provider": "gcp_bigquery", "job_id": "my-proj:US." + "a" * 1024},
+    )
+    _handle_task_completion(SimpleNamespace(dag_id="d", task_id="t", start_date=None))
+    assert sent[0]["cloud_metadata"]["project_id"] == "my-proj"
+    assert sent[0]["cloud_metadata"]["location"] == "US"
+    assert len(sent[0]["cloud_metadata"]["job_id"]) == 1024
+
+    # Unqualified > 1024 single job_id clamped to 1024
+    sent.clear()
+    monkeypatch.setattr(
+        "dagtab_agent.listener.extract_job_metadata",
+        lambda ti, **kw: {"provider": "gcp_bigquery", "job_id": "b" * 1200},
+    )
+    _handle_task_completion(SimpleNamespace(dag_id="d", task_id="t", start_date=None))
+    assert len(sent[0]["cloud_metadata"]["job_id"]) == 1024
+
+    # Fanout job_ids: qualified 1024-char short ID preserved, unqualified > 1024 clamped to 1024
+    batched = []
+    monkeypatch.setattr("dagtab_agent.listener.send_events_batch", lambda ps: batched.append(ps) or None)
+    monkeypatch.setattr(
+        "dagtab_agent.listener.extract_job_metadata",
+        lambda ti, **kw: {
+            "provider": "gcp_bigquery",
+            "job_ids": ["my-proj:US." + "c" * 1024, "d" * 1200],
+        },
+    )
+    _handle_task_completion(SimpleNamespace(dag_id="d", task_id="t", start_date=None))
+    assert len(batched) == 1 and len(batched[0]) == 2
+    assert batched[0][0]["cloud_metadata"]["project_id"] == "my-proj"
+    assert len(batched[0][0]["cloud_metadata"]["job_id"]) == 1024
+    assert len(batched[0][1]["cloud_metadata"]["job_id"]) == 1024
+
+
+def test_diagnose_passes_allow_redirects_false(monkeypatch, capsys):
+    captured = {}
+
+    def fake_get(url, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(status_code=200, text="ok", headers={})
+
+    monkeypatch.setenv("DAGTAB_API_KEY", "exp_test_1234567890")
+    monkeypatch.setattr("dagtab_agent.client.requests.get", fake_get)
+    diagnose()
+    assert captured.get("allow_redirects") is False
+
+    # Verify 3xx redirect prints a clear warning
+    def fake_redirect_get(url, **kwargs):
+        return SimpleNamespace(status_code=302, text="Found", headers={"Location": "https://other.example/diagnose"})
+
+    monkeypatch.setattr("dagtab_agent.client.requests.get", fake_redirect_get)
+    diagnose()
+    out = capsys.readouterr().out
+    assert "redirect" in out.lower()
+    assert "https://other.example/diagnose" in out
+

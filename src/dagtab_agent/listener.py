@@ -17,7 +17,7 @@ from dagtab_agent.client import (
     send_event,
     send_events_batch,
 )
-from dagtab_agent.boundary import never_crash_pipeline
+from dagtab_agent.boundary import _safe_agent_log, never_crash_pipeline
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +44,11 @@ def _sanitize_cloud_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
     clean_meta = dict(metadata)
     for field_name, max_len in _META_MAX_LENGTHS:
         if field_name in clean_meta and isinstance(clean_meta[field_name], str):
-            clean_meta[field_name] = clean_meta[field_name][:max_len]
+            clamped = _clamp_str(clean_meta[field_name], max_len)
+            if clamped is None:
+                clean_meta.pop(field_name, None)
+            else:
+                clean_meta[field_name] = clamped
     return clean_meta
 
 
@@ -55,15 +59,15 @@ def _handle_task_completion(
 ) -> None:
     if ti is None:
         return
-    log.debug(f"Cost Agent: {hook_name} called for {getattr(ti, 'task_id', None)}")
+    _safe_agent_log(f"Cost Agent: {hook_name} called for {getattr(ti, 'task_id', None)}", level="debug")
     metadata = extract_job_metadata(ti, is_failed=(hook_name == "on_task_instance_failed"))
-    log.debug(f"Cost Agent: extracted metadata: {metadata}")
+    _safe_agent_log(f"Cost Agent: extracted metadata: {metadata}", level="debug")
     if not metadata:
         return
 
     dag_id = _clamp_str(getattr(ti, "dag_id", None), 256)
     if not dag_id:
-        log.debug("Cost Agent: Skipping event with missing/empty dag_id")
+        _safe_agent_log("Cost Agent: Skipping event with missing/empty dag_id", level="debug")
         return
 
     task_id = _clamp_str(getattr(ti, "task_id", None), 256)
@@ -97,16 +101,16 @@ def _handle_task_completion(
                 single_meta["project_id"] = split_p[:128]
             if split_l:
                 single_meta["location"] = split_l[:64]
-            single_meta["job_id"] = (clean_id or str(single_id).strip())[:1153]
+            single_meta["job_id"] = (clean_id or str(single_id).strip())[:1024]
             single_payload = dict(payload)
             single_payload["cloud_metadata"] = single_meta
             payloads.append(single_payload)
 
         if len(payloads) > 1:
-            log.debug(f"Cost Agent: Sending {len(payloads)} payloads via session batch")
+            _safe_agent_log(f"Cost Agent: Sending {len(payloads)} payloads via session batch", level="debug")
             thread = send_events_batch(payloads)
         elif len(payloads) == 1:
-            log.debug(f"Cost Agent: Sending payload: {payloads[0]}")
+            _safe_agent_log(f"Cost Agent: Sending payload: {payloads[0]}", level="debug")
             thread = send_event(payloads[0])
     else:
         if isinstance(clean_meta.get("job_id"), str):
@@ -120,8 +124,8 @@ def _handle_task_completion(
             if isinstance(resolved_l, str) and resolved_l:
                 clean_meta["location"] = resolved_l[:64]
             if clean_id:
-                clean_meta["job_id"] = clean_id[:1153]
-        log.debug(f"Cost Agent: Sending payload: {payload}")
+                clean_meta["job_id"] = clean_id[:1024]
+        _safe_agent_log(f"Cost Agent: Sending payload: {payload}", level="debug")
         thread = send_event(payload)
 
     if thread is not None and hasattr(thread, "join"):

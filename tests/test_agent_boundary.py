@@ -64,3 +64,32 @@ def test_never_crash_pipeline_passes_through_successful_return():
     assert add.__name__ == "add"
     assert add.__doc__ == "Docstring."
 
+
+def test_listener_and_client_use_safe_agent_log_instead_of_log_debug(monkeypatch):
+    import inspect
+    from types import SimpleNamespace
+    import dagtab_agent.listener as listener_mod
+    import dagtab_agent.client as client_mod
+
+    # Zero direct log.debug( calls in listener._handle_task_completion and client send helpers
+    listener_src = inspect.getsource(listener_mod._handle_task_completion)
+    assert "log.debug(" not in listener_src
+    assert "_safe_agent_log(" in listener_src
+
+    client_send_src = inspect.getsource(client_mod.send_event) + inspect.getsource(client_mod.send_events_batch)
+    assert "log.debug(" not in client_send_src
+    assert "_safe_agent_log(" in client_send_src
+
+    # Runtime verification: _handle_task_completion routes debug messages via _safe_agent_log(..., level="debug")
+    logged = []
+    monkeypatch.setattr(
+        listener_mod,
+        "_safe_agent_log",
+        lambda msg, level="warning": logged.append((msg, level)),
+    )
+    monkeypatch.setattr(listener_mod, "extract_job_metadata", lambda ti, **kw: None)
+    listener_mod._handle_task_completion(SimpleNamespace(dag_id="d", task_id="t"))
+    assert len(logged) >= 2
+    assert all(level == "debug" for _, level in logged)
+
+

@@ -230,7 +230,8 @@ def test_diagnose_calls_get_diagnose_endpoint_without_post_fallback():
         mock_get.assert_called_once_with(
             "http://mock-api/api/v1/diagnose",
             headers={"Authorization": "Bearer test-key-12345678", "Content-Type": "application/json"},
-            timeout=5
+            timeout=5,
+            allow_redirects=False,
         )
         mock_post.assert_not_called()
 
