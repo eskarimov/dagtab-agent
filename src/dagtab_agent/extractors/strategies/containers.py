@@ -9,6 +9,7 @@ from ..identifiers import (
     _CAMEL_SPLIT_RE,
     _DBT_IDENTIFIER_RE,
     _GENERIC_OPERATOR_HINT_ATTRS,
+    _resolve_operator_name,
 )
 
 
@@ -194,12 +195,7 @@ def _classify_generic_hints(task: object, op_lower: str = "", task_id: str = "")
         return False, False
 
     if not op_lower:
-        op_name = getattr(task, "operator_name", None)
-        if isinstance(op_name, str) and op_name:
-            op_lower = op_name.lower()
-        else:
-            cls_name = getattr(task.__class__, "__name__", "")
-            op_lower = cls_name.lower() if isinstance(cls_name, str) else ""
+        op_lower = _resolve_operator_name(None, task).lower()
 
     is_container_op = any(k in op_lower for k in ("gkestartpodoperator", "kubernetespodoperator", "dockeroperator"))
     attrs = (

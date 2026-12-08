@@ -7,13 +7,10 @@ from typing import Any, Dict, Optional, Tuple
 from .identifiers import (
     DBT_OPERATOR_KEYWORDS,
     _BQ_DBT_HINTS,
-    _BQ_HINT_KEYWORDS,
     _BQ_IDENTIFIER_RE,
     _BQ_JOB_ID_RE,
     _CAMEL_SPLIT_RE,
-    _DBT_HINT_KEYWORDS,
     _DBT_IDENTIFIER_RE,
-    _DEDICATED_SCAN_KEYWORDS,
     _GENERIC_OPERATOR_HINT_ATTRS,
     _KNOWN_JOB_PREFIXES,
     _MAX_FANOUT_JOB_IDS,
@@ -23,8 +20,10 @@ from .identifiers import (
     _SCAN_SKIP_KEYWORDS,
     _UUID_RE,
     _clean_str,
+    _extract_job_reference,
     _is_valid_bq_job_id,
     _looks_like_job_id,
+    _resolve_operator_name,
     _resolve_qualified_job_id,
     _safe_xcom_pull,
     _split_qualified_job_id,
@@ -71,39 +70,12 @@ def _pick_dbt_model(dbt_meta: Dict[str, Any]) -> Optional[str]:
     )
 
 
-@never_crash_pipeline(default_return=None)
-def extract_job_metadata(
+def _classify_operator(
     task_instance: object,
-    task: Optional[object] = None,
-    is_failed: Optional[bool] = None,
+    task: Optional[object],
+    operator_name: str,
 ) -> Optional[Dict[str, Any]]:
-    """
-    Inspects a TaskInstance to find the external Cloud Job ID.
-    Works for both Airflow 2.x and 3.x.
-    For non-BigQuery operators executing code (e.g., BashOperator running dbt),
-    returns a scan request with the task's time window.
-    """
-    if task is None:
-        task = getattr(task_instance, "task", None)
-    operator_name = None
-    if task is not None:
-        op = getattr(task, "operator_name", None)
-        if isinstance(op, str) and op:
-            operator_name = op
-    if not operator_name:
-        for attr in ("operator", "operator_name"):
-            op = getattr(task_instance, attr, None)
-            if isinstance(op, str) and op:
-                operator_name = op
-                break
-    if not operator_name and task is not None:
-        cls_name = getattr(task.__class__, "__name__", "")
-        if isinstance(cls_name, str) and cls_name:
-            operator_name = cls_name
-
-    if not isinstance(operator_name, str) or not operator_name:
-        return None
-
+    """Classifies operator type and BigQuery/dbt hints; returns None for skipped operators."""
     op_lower = operator_name.lower()
     task_cls_name = getattr(task.__class__, "__name__", "") if task is not None else ""
     is_taskflow = (
@@ -150,7 +122,6 @@ def extract_job_metadata(
 
     ti_task_id = getattr(task_instance, "task_id", None)
     tid_str = ti_task_id if isinstance(ti_task_id, str) else ""
-
     is_bq_operator = ("bigquery" in op_lower) or is_bq_sql_operator
     generic_hints: Optional[Tuple[bool, bool]] = None
 
@@ -160,178 +131,222 @@ def extract_job_metadata(
             generic_hints = _classify_generic_hints(task, op_lower, task_id=tid_str)
         return generic_hints
 
-    def _get_generic_hint() -> bool:
-        return any(_get_generic_hints())
-
-    taskflow_has_hint = is_taskflow and _get_generic_hint()
+    taskflow_has_hint = is_taskflow and any(_get_generic_hints())
     python_has_bq_hint = ("python" in op_lower) and _get_generic_hints()[0]
     tid_lower = tid_str.lower()
     has_dbt_hint = (
         is_dbt_operator(op_lower)
         or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
         or "cosmos" in tid_lower
-        or (not is_bq_operator and _get_generic_hint())
+        or (not is_bq_operator and any(_get_generic_hints()))
     )
 
-    if is_bq_operator or taskflow_has_hint or python_has_bq_hint:
+    return {
+        "op_lower": op_lower,
+        "is_taskflow": is_taskflow,
+        "is_bq_sql_operator": is_bq_sql_operator,
+        "is_bq_operator": is_bq_operator,
+        "taskflow_has_hint": taskflow_has_hint,
+        "python_has_bq_hint": python_has_bq_hint,
+        "has_dbt_hint": has_dbt_hint,
+        "get_generic_hints": _get_generic_hints,
+    }
+
+
+def _build_scan_window_metadata(
+    task_instance: object,
+    task: Optional[object],
+    is_bq_operator: bool,
+    is_taskflow: bool,
+    has_dbt_hint: bool,
+) -> Tuple[Dict[str, Any], Optional[datetime], Optional[datetime]]:
+    """Builds fallback scan window metadata (clamped to <= 24h) and merges dbt metadata."""
+    task_start = getattr(task_instance, "start_date", None) or getattr(
+        getattr(task_instance, "ti", None), "start_date", None
+    )
+    if not isinstance(task_start, (datetime, str)):
+        task_start = datetime.now(timezone.utc) - timedelta(minutes=5)
+
+    task_end = getattr(task_instance, "end_date", None)
+    if not isinstance(task_end, (datetime, str)):
+        task_end = datetime.now(timezone.utc)
+
+    parsed_start = _coerce_datetime(task_start)
+    parsed_end = _coerce_datetime(task_end)
+    if parsed_start is not None and parsed_end is not None:
+        if parsed_end < parsed_start:
+            task_end = task_start if isinstance(task_start, datetime) else parsed_start
+            parsed_end = parsed_start
+        elif parsed_end - parsed_start > timedelta(hours=24):
+            task_start = parsed_end - timedelta(hours=24)
+            parsed_start = task_start
+
+    scan_project_id, scan_location = (
+        _extract_job_reference(task) if (is_bq_operator or is_taskflow) else (None, None)
+    )
+
+    dbt_meta = None
+    if has_dbt_hint:
+        dbt_meta = extract_dbt_metadata(task_instance, task)
+        if dbt_meta:
+            if not scan_project_id and dbt_meta.get("project_id"):
+                scan_project_id = dbt_meta["project_id"]
+            if not scan_location and dbt_meta.get("location"):
+                scan_location = dbt_meta["location"]
+
+    result: Dict[str, Any] = {
+        "provider": "gcp_bigquery_scan",
+        "scan_mode": True,
+        "project_id": scan_project_id,
+        "task_start": task_start.isoformat() if hasattr(task_start, "isoformat") else str(task_start),
+        "task_end": task_end.isoformat() if hasattr(task_end, "isoformat") else (str(task_end) if task_end else None),
+    }
+    if scan_location:
+        result["location"] = scan_location
+
+    if dbt_meta:
+        dbt_model = _pick_dbt_model(dbt_meta)
+        if dbt_model:
+            result["dbt_model"] = dbt_model
+        if dbt_meta.get("job_id"):
+            result["job_id"] = dbt_meta["job_id"]
+            result["provider"] = "gcp_bigquery"
+            result.pop("scan_mode", None)
+        if dbt_meta.get("job_ids"):
+            result["job_ids"] = dbt_meta["job_ids"]
+            result["provider"] = "gcp_bigquery"
+            result.pop("scan_mode", None)
+
+    return result, parsed_start, parsed_end
+
+
+def _apply_unlabeled_policy(
+    result: Dict[str, Any],
+    task_instance: object,
+    task: Optional[object],
+    cls_info: Dict[str, Any],
+    is_failed: Optional[bool],
+    parsed_start: Optional[datetime],
+    parsed_end: Optional[datetime],
+) -> Dict[str, Any]:
+    """Determines whether unlabeled BigQuery job matching is permitted and attaches principal."""
+    if is_failed is None:
+        state = getattr(task_instance, "state", None)
+        task_failed = isinstance(state, str) and state.lower() in ("failed", "upstream_failed")
+    else:
+        task_failed = bool(is_failed)
+
+    if result.get("provider") == "gcp_bigquery":
+        result.pop("allow_unlabeled", None)
+        return result
+
+    op_lower = cls_info["op_lower"]
+    if cls_info["is_bq_operator"]:
+        is_exec = cls_info["is_bq_sql_operator"] or any(k in op_lower for k in ("insertjob", "execute", "query", "check"))
+        if not is_exec and task is not None:
+            cfg = getattr(task, "configuration", None)
+            if isinstance(cfg, dict) and ("query" in cfg or "jobReference" in cfg):
+                is_exec = True
+            elif getattr(task, "sql", None):
+                is_exec = True
+
+        if is_exec:
+            if not task_failed:
+                result["allow_unlabeled"] = True
+            else:
+                has_ctx = False
+                if task is not None:
+                    cfg = getattr(task, "configuration", None)
+                    if isinstance(cfg, dict) and ("query" in cfg or "jobReference" in cfg):
+                        has_ctx = True
+                    elif getattr(task, "sql", None):
+                        has_ctx = True
+                ran = False
+                raw_start = getattr(task_instance, "start_date", None)
+                if (
+                    isinstance(raw_start, (datetime, str))
+                    and parsed_start is not None
+                    and parsed_end is not None
+                ):
+                    try:
+                        ran = (parsed_end - parsed_start).total_seconds() > 0
+                    except Exception:
+                        ran = False
+                if has_ctx and ran:
+                    result["allow_unlabeled"] = True
+    elif cls_info["is_taskflow"]:
+        if not task_failed:
+            result["allow_unlabeled"] = True
+    elif (
+        not task_failed
+        and not is_dbt_operator(op_lower)
+        and any(k in op_lower for k in ("python", "bash", "k8s", "kubernetes", "docker", "gke"))
+    ):
+        has_generic_bq_hint, has_generic_dbt_hint = cls_info["get_generic_hints"]()
+        if has_generic_bq_hint and not has_generic_dbt_hint:
+            result["allow_unlabeled"] = True
+
+    if result.get("allow_unlabeled") and task is not None:
+        principal = _resolve_principal(task)
+        if principal:
+            result["principal_email"] = principal
+
+    return result
+
+
+@never_crash_pipeline(default_return=None)
+def extract_job_metadata(
+    task_instance: object,
+    task: Optional[object] = None,
+    is_failed: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Inspects a TaskInstance to find the external Cloud Job ID.
+    Works for both Airflow 2.x and 3.x.
+    For non-BigQuery operators executing code (e.g., BashOperator running dbt),
+    returns a scan request with the task's time window.
+    """
+    if task is None:
+        task = getattr(task_instance, "task", None)
+    operator_name = _resolve_operator_name(task_instance, task)
+    if not operator_name:
+        return None
+
+    cls_info = _classify_operator(task_instance, task, operator_name)
+    if cls_info is None:
+        return None
+
+    op_lower = cls_info["op_lower"]
+    is_bq_operator = cls_info["is_bq_operator"]
+
+    if is_bq_operator or cls_info["taskflow_has_hint"] or cls_info["python_has_bq_hint"]:
         bq_metadata = _extract_bigquery_id(task_instance, task=task)
         if bq_metadata:
-            if has_dbt_hint and not bq_metadata.get("dbt_model"):
+            if cls_info["has_dbt_hint"] and not bq_metadata.get("dbt_model"):
                 dbt_meta = extract_dbt_metadata(task_instance, task)
                 if dbt_meta:
                     dbt_model = _pick_dbt_model(dbt_meta)
                     if dbt_model:
                         bq_metadata["dbt_model"] = dbt_model
             return bq_metadata
-        # No job id in XCom (do_xcom_push=False, non-deferrable check operators, ...):
-        # fall through to the task-window scan so jobs can still be attributed.
 
     if not is_bq_operator:
-        # Check if this operator is a candidate for external query execution
-        if not (is_dbt_operator(op_lower) or any(cand in op_lower for cand in _SCAN_CANDIDATE_KEYWORDS) or is_taskflow):
+        if not (is_dbt_operator(op_lower) or any(cand in op_lower for cand in _SCAN_CANDIDATE_KEYWORDS) or cls_info["is_taskflow"]):
             return None
-
-        # Dedicated dbt/Cosmos operators always scan; generic/TaskFlow operators need a BQ/dbt hint
         if not is_dbt_operator(op_lower):
-            if is_taskflow:
-                if not taskflow_has_hint:
+            if cls_info["is_taskflow"]:
+                if not cls_info["taskflow_has_hint"]:
                     return None
-            elif not _get_generic_hint():
+            elif not any(cls_info["get_generic_hints"]()):
                 return None
 
-    # Fallback: report the task window for INFORMATION_SCHEMA scanning.
-    # This enables cost attribution for dbt-core, raw SQL scripts,
-    # or any operator that triggers BigQuery work indirectly.
     try:
-        task_start = getattr(task_instance, "start_date", None) or getattr(getattr(task_instance, "ti", None), "start_date", None)
-        if not isinstance(task_start, (datetime, str)):
-            task_start = datetime.now(timezone.utc) - timedelta(minutes=5)
-
-        task_end = getattr(task_instance, "end_date", None)
-        if not isinstance(task_end, (datetime, str)):
-            task_end = datetime.now(timezone.utc)
-
-        parsed_start = _coerce_datetime(task_start)
-        parsed_end = _coerce_datetime(task_end)
-        if parsed_start is not None and parsed_end is not None:
-            if parsed_end < parsed_start:
-                task_end = task_start if isinstance(task_start, datetime) else parsed_start
-                parsed_end = parsed_start
-            elif parsed_end - parsed_start > timedelta(hours=24):
-                task_start = parsed_end - timedelta(hours=24)
-                parsed_start = task_start
-
-        scan_project_id = None
-        scan_location = None
-        if is_bq_operator or is_taskflow:
-            cfg = getattr(task, "configuration", None) or {}
-            raw_ref = cfg.get("jobReference") if isinstance(cfg, dict) else None
-            job_ref = raw_ref if isinstance(raw_ref, dict) else {}
-            scan_project_id = _clean_str(getattr(task, "project_id", None)) or _clean_str(job_ref.get("projectId"))
-            scan_location = (
-                _clean_str(getattr(task, "location", None))
-                or _clean_str(job_ref.get("location"))
-                or _clean_str(getattr(task, "region", None))
-            )
-
-        dbt_meta = None
-        if has_dbt_hint:
-            dbt_meta = extract_dbt_metadata(task_instance, task)
-            if dbt_meta:
-                if not scan_project_id and dbt_meta.get("project_id"):
-                    scan_project_id = dbt_meta["project_id"]
-                if not scan_location and dbt_meta.get("location"):
-                    scan_location = dbt_meta["location"]
-
-        result: Dict[str, Any] = {
-            "provider": "gcp_bigquery_scan",
-            "scan_mode": True,
-            "project_id": scan_project_id,
-            "task_start": task_start.isoformat() if hasattr(task_start, "isoformat") else str(task_start),
-            "task_end": task_end.isoformat() if hasattr(task_end, "isoformat") else (str(task_end) if task_end else None),
-        }
-        if scan_location:
-            result["location"] = scan_location
-
-        if dbt_meta:
-            dbt_model = _pick_dbt_model(dbt_meta)
-            if dbt_model:
-                result["dbt_model"] = dbt_model
-            if dbt_meta.get("job_id"):
-                result["job_id"] = dbt_meta["job_id"]
-                result["provider"] = "gcp_bigquery"
-                result.pop("scan_mode", None)
-            if dbt_meta.get("job_ids"):
-                result["job_ids"] = dbt_meta["job_ids"]
-                result["provider"] = "gcp_bigquery"
-                result.pop("scan_mode", None)
-
-        if is_failed is None:
-            state = getattr(task_instance, "state", None)
-            task_failed = isinstance(state, str) and state.lower() in ("failed", "upstream_failed")
-        else:
-            task_failed = bool(is_failed)
-
-        if result.get("provider") == "gcp_bigquery":
-            result.pop("allow_unlabeled", None)
-        else:
-            if is_bq_operator:
-                # allow_unlabeled is only set if the task is explicitly a BigQuery execution operator
-                # that did not fail before query execution, or has a verified query execution context.
-                is_exec = is_bq_sql_operator or any(k in op_lower for k in ("insertjob", "execute", "query", "check"))
-                if not is_exec and task is not None:
-                    cfg = getattr(task, "configuration", None)
-                    if isinstance(cfg, dict) and ("query" in cfg or "jobReference" in cfg):
-                        is_exec = True
-                    elif getattr(task, "sql", None):
-                        is_exec = True
-
-                if is_exec:
-                    if not task_failed:
-                        result["allow_unlabeled"] = True
-                    else:
-                        # Only allow unlabeled for a failed task if it had a verified query execution context
-                        # and ran for a non-zero time window (did not fail before query execution)
-                        has_ctx = False
-                        if task is not None:
-                            cfg = getattr(task, "configuration", None)
-                            if isinstance(cfg, dict) and ("query" in cfg or "jobReference" in cfg):
-                                has_ctx = True
-                            elif getattr(task, "sql", None):
-                                has_ctx = True
-                        ran = False
-                        raw_start = getattr(task_instance, "start_date", None)
-                        if (
-                            isinstance(raw_start, (datetime, str))
-                            and parsed_start is not None
-                            and parsed_end is not None
-                        ):
-                            try:
-                                ran = (parsed_end - parsed_start).total_seconds() > 0
-                            except Exception:
-                                ran = False
-                        if has_ctx and ran:
-                            result["allow_unlabeled"] = True
-
-            elif is_taskflow:
-                if not task_failed:
-                    result["allow_unlabeled"] = True
-            elif (
-                not task_failed
-                and not is_dbt_operator(op_lower)
-                and any(k in op_lower for k in ("python", "bash", "k8s", "kubernetes", "docker", "gke"))
-            ):
-                has_generic_bq_hint, has_generic_dbt_hint = _get_generic_hints()
-                if has_generic_bq_hint and not has_generic_dbt_hint:
-                    result["allow_unlabeled"] = True
-
-            if result.get("allow_unlabeled") and task is not None:
-                principal = _resolve_principal(task)
-                if principal:
-                    result["principal_email"] = principal
-
-        return result
-
+        result, parsed_start, parsed_end = _build_scan_window_metadata(
+            task_instance, task, is_bq_operator, cls_info["is_taskflow"], cls_info["has_dbt_hint"]
+        )
+        return _apply_unlabeled_policy(
+            result, task_instance, task, cls_info, is_failed, parsed_start, parsed_end
+        )
     except Exception as e:
         log.debug(f"Could not extract scan metadata for {getattr(task_instance, 'task_id', None)}: {e}")
         return None
@@ -361,11 +376,8 @@ __all__ = [
     "_QUALIFIED_JOB_ID_RE",
     "_SCAN_SKIP_KEYWORDS",
     "_SCAN_CANDIDATE_KEYWORDS",
-    "_DEDICATED_SCAN_KEYWORDS",
     "_GENERIC_OPERATOR_HINT_ATTRS",
     "_BQ_DBT_HINTS",
-    "_BQ_HINT_KEYWORDS",
-    "_DBT_HINT_KEYWORDS",
     "is_dbt_operator",
     "extract_dbt_metadata",
     "DBT_OPERATOR_KEYWORDS",

@@ -8,7 +8,9 @@ from ..identifiers import (
     _DBT_IDENTIFIER_RE,
     _clean_str,
     _collect_fanout_job_ids,
+    _get_map_index,
     _looks_like_job_id,
+    _resolve_operator_name,
     _resolve_qualified_job_id,
     _safe_xcom_pull,
 )
@@ -34,16 +36,8 @@ def is_dbt_operator(op_lower: str) -> bool:
 
 
 def _is_dedicated_dbt_or_bq_operator(task: Optional[object], task_instance: object) -> bool:
-    for candidate in (
-        _clean_str(getattr(task, "operator_name", None)) if task is not None else None,
-        _clean_str(getattr(task_instance, "operator", None)),
-        _clean_str(getattr(task_instance, "operator_name", None)),
-        _clean_str(getattr(task.__class__, "__name__", None)) if task is not None else None,
-    ):
-        if candidate:
-            if is_dbt_operator(candidate) or "bigquery" in candidate.lower():
-                return True
-    return False
+    op_name = _resolve_operator_name(task_instance, task)
+    return bool(op_name) and (is_dbt_operator(op_name) or "bigquery" in op_name.lower())
 
 
 def _extract_model_from_flags(raw_flags: object) -> Optional[str]:
@@ -168,12 +162,7 @@ def extract_dbt_metadata(task_instance: object, task: Optional[object] = None) -
 
         if hasattr(task_instance, "xcom_pull"):
             try:
-                map_index = getattr(task_instance, "map_index", None)
-                is_mapped = (
-                    isinstance(map_index, int)
-                    and not isinstance(map_index, bool)
-                    and map_index >= 0
-                )
+                is_mapped = _get_map_index(task_instance) is not None
 
                 xcom_keys = (
                     ("job_id", "bigquery_job_id", "return_value")

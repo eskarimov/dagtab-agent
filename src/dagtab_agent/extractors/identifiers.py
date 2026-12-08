@@ -37,8 +37,6 @@ _SCAN_CANDIDATE_KEYWORDS = (
 
 # Dedicated dbt/Cosmos operators that always warrant a scan
 DBT_OPERATOR_KEYWORDS = ("dbt", "cosmos")
-_DEDICATED_SCAN_KEYWORDS = DBT_OPERATOR_KEYWORDS
-_DBT_HINT_KEYWORDS = DBT_OPERATOR_KEYWORDS
 
 NON_QUERY_BQ_OPERATORS = (
     "bigquerydeletedataset", "bigquerydeletetable", "bigquerycreateemptytable",
@@ -74,7 +72,6 @@ _BQ_DBT_HINTS = (
     "bq--",
     "google.cloud.bigquery",
 )
-_BQ_HINT_KEYWORDS = _BQ_DBT_HINTS
 
 # Operators that never execute BigQuery queries and should not trigger scans.
 # Note: "branch" is only skipped when the operator name does not also mention
@@ -189,6 +186,48 @@ def _clean_str(val: object) -> Optional[str]:
         if s and s.upper() not in ("PROVIDE_PROJECT_ID", "<PROVIDE_PROJECT_ID>", "NONE", "NULL"):
             return s
     return None
+
+
+def _resolve_operator_name(task_instance: Optional[object], task: Optional[object] = None) -> str:
+    """Resolves the Airflow operator name from task or task_instance attributes."""
+    if task is not None:
+        op = _clean_str(getattr(task, "operator_name", None))
+        if op:
+            return op
+    if task_instance is not None:
+        for attr in ("operator", "operator_name"):
+            op = _clean_str(getattr(task_instance, attr, None))
+            if op:
+                return op
+    if task is not None:
+        cls_name = _clean_str(getattr(task.__class__, "__name__", None))
+        if cls_name:
+            return cls_name
+    return ""
+
+
+def _get_map_index(task_instance: object) -> Optional[int]:
+    """Returns a non-negative integer map_index from a TaskInstance, or None."""
+    map_index = getattr(task_instance, "map_index", None)
+    if isinstance(map_index, int) and not isinstance(map_index, bool) and map_index >= 0:
+        return map_index
+    return None
+
+
+def _extract_job_reference(task: Optional[object]) -> Tuple[Optional[str], Optional[str]]:
+    """Extracts (project_id, location) from task attributes or configuration.jobReference."""
+    if task is None:
+        return None, None
+    cfg = getattr(task, "configuration", None) or {}
+    raw_ref = cfg.get("jobReference") if isinstance(cfg, dict) else None
+    job_ref = raw_ref if isinstance(raw_ref, dict) else {}
+    project_id = _clean_str(getattr(task, "project_id", None)) or _clean_str(job_ref.get("projectId"))
+    location = (
+        _clean_str(getattr(task, "location", None))
+        or _clean_str(job_ref.get("location"))
+        or _clean_str(getattr(task, "region", None))
+    )
+    return project_id, location
 
 
 def _collect_fanout_job_ids(

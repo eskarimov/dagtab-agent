@@ -32,7 +32,7 @@
 
 | Dependency | Minimum Version | Notes |
 | --- | --- | --- |
-| Python | `3.9+` | Tested on Python 3.9, 3.10, 3.11, and 3.12 |
+| Python | `3.9+` | Tested on Python 3.9, 3.10, 3.11, 3.12, and 3.13 |
 | Apache Airflow | `2.5.0+` | Supports Airflow 2.5–2.10 and Airflow 3.x (Listener API was introduced in 2.5) |
 
 ---
@@ -127,6 +127,14 @@ Verify configuration and backend connectivity directly from `airflow shell` with
 from dagtab_agent.client import diagnose
 diagnose()
 ```
+
+---
+
+## Supported Operators & Attribution Modes
+
+- **BigQuery & SQL Operators** — Automatically extracts BigQuery job IDs directly from XCom (`job_id` / `return_value`), supporting single jobs, fanout job lists, mapped tasks, and BigQuery Editions `LOAD` / `COPY` / `EXPORT` jobs (including `GCSToBigQueryOperator`, `BigQueryToGCSOperator`, and `BigQueryInsertJobOperator`).
+- **`PythonOperator` & `BashOperator`** — Detects BigQuery usage from operator hints (callable names/docstrings/references, `bash_command`, connection IDs, and task metadata), captures returned job IDs when available, and falls back to bounded task-window scanning with principal resolution when jobs are executed indirectly (e.g., `google.cloud.bigquery` client calls or `bq` CLI commands).
+- **dbt, Cosmos & Containers** — Captures dbt model metadata and task-window scans for `Dbt*`, `Cosmos*`, `KubernetesPodOperator`, `GKEStartPodOperator`, and `DockerOperator` tasks.
 
 ---
 

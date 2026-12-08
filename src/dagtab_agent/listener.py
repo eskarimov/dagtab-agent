@@ -12,6 +12,7 @@ from dagtab_agent.extractors import (
     _split_qualified_job_id,
     extract_job_metadata,
 )
+from dagtab_agent.extractors.identifiers import _get_map_index
 from dagtab_agent.client import (
     DEFAULT_JOIN_TIMEOUT,
     send_event,
@@ -82,8 +83,8 @@ def _handle_task_completion(
         "execution_date": exec_str[:64],
         "cloud_metadata": clean_meta,
     }
-    map_idx = getattr(ti, "map_index", None)
-    if isinstance(map_idx, int) and not isinstance(map_idx, bool) and map_idx >= 0:
+    map_idx = _get_map_index(ti)
+    if map_idx is not None:
         payload["map_index"] = map_idx
     run_id = _clamp_str(getattr(ti, "run_id", None), 256)
     if run_id:

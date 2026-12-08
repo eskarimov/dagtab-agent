@@ -1166,6 +1166,17 @@ def test_failed_task_with_airflow3_iso_string_timestamps_sets_allow_unlabeled():
     assert meta.get("allow_unlabeled") is True
 
 
+def test_shared_identifier_helpers():
+    from types import SimpleNamespace
+    from dagtab_agent.extractors.identifiers import _resolve_operator_name, _get_map_index, _extract_job_reference
+    assert _get_map_index(SimpleNamespace(map_index=True)) is None
+    assert _get_map_index(SimpleNamespace(map_index=-1)) is None
+    assert _get_map_index(SimpleNamespace(map_index=3)) == 3
+    task = SimpleNamespace(configuration={"jobReference": {"projectId": "p1", "location": "EU"}})
+    assert _extract_job_reference(task) == ("p1", "EU")
+    assert _resolve_operator_name(SimpleNamespace(operator="BigQueryInsertJobOperator"), None) == "BigQueryInsertJobOperator"
+
+
 if __name__ == "__main__":
     try:
         test_extract_job_metadata_v2_mock()

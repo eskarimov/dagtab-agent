@@ -4,10 +4,12 @@ import logging
 from typing import Any, Dict, Optional
 
 from ..identifiers import (
-    _clean_str,
     _collect_fanout_job_ids,
+    _extract_job_reference,
+    _get_map_index,
     _is_valid_bq_job_id,
     _looks_like_job_id,
+    _resolve_operator_name,
     _resolve_qualified_job_id,
     _safe_xcom_pull,
 )
@@ -23,33 +25,13 @@ def _extract_bigquery_id(ti: object, task: Optional[object] = None) -> Optional[
     try:
         if task is None:
             task = getattr(ti, "task", None)
-        cfg = getattr(task, "configuration", None) or {}
-        raw_ref = cfg.get("jobReference") if isinstance(cfg, dict) else None
-        job_ref = raw_ref if isinstance(raw_ref, dict) else {}
-        project_id = _clean_str(getattr(task, "project_id", None)) or _clean_str(job_ref.get("projectId"))
-        location = (
-            _clean_str(getattr(task, "location", None))
-            or _clean_str(job_ref.get("location"))
-            or _clean_str(getattr(task, "region", None))
-        )
-        map_index = getattr(ti, "map_index", None)
-        is_mapped = (
-            isinstance(map_index, int)
-            and not isinstance(map_index, bool)
-            and map_index >= 0
-        )
-
-        op_name = (
-            _clean_str(getattr(task, "operator_name", None))
-            or _clean_str(getattr(ti, "operator", None))
-            or _clean_str(getattr(ti, "operator_name", None))
-            or _clean_str(getattr(task.__class__, "__name__", None) if task is not None else None)
-            or ""
-        ).lower()
+        project_id, location = _extract_job_reference(task)
+        is_mapped = _get_map_index(ti) is not None
+        op_name = _resolve_operator_name(ti, task).lower()
 
         # Deferrable BigQuery check operators push the id under 'job_id';
         # BigQueryInsertJobOperator returns it as 'return_value'.
-        xcom_keys = ("job_id",) if ("getd" in op_name or "sqlexecute" in op_name) else ("job_id", "return_value")
+        xcom_keys = ("job_id",) if "sqlexecute" in op_name else ("job_id", "return_value")
 
         for key in xcom_keys:
             job_id = _safe_xcom_pull(ti, key, is_mapped)
