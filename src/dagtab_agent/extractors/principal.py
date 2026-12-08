@@ -56,7 +56,7 @@ def _run_bounded_probe(
 
 
 def _probe_gce_metadata_email(timeout: Optional[float] = None) -> Optional[str]:
-    """Probe the GCE metadata server once per host per process, caching both hits and misses."""
+    """Probe the GCE metadata server once per host per process, caching hits and completed misses (never timeouts)."""
     effective_timeout = _METADATA_TIMEOUT_SECONDS if timeout is None else timeout
     if effective_timeout <= 0:
         return None
@@ -78,12 +78,12 @@ def _probe_gce_metadata_email(timeout: Optional[float] = None) -> Optional[str]:
             return _valid_email(getattr(resp, "text", None))
         return None
 
-    probe_ran, _, email = _run_bounded_probe(
+    probe_ran, timed_out, email = _run_bounded_probe(
         _fetch_metadata_email,
         timeout=effective_timeout,
         semaphore=_METADATA_THREAD_SEMAPHORE,
     )
-    if probe_ran:
+    if probe_ran and not timed_out:
         with _GCE_METADATA_LOCK:
             _GCE_METADATA_CACHE[metadata_host] = email
     return email

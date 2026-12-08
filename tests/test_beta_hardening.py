@@ -11,7 +11,7 @@ from dagtab_agent.extractors.strategies import containers
 from dagtab_agent.extractors.strategies import dbt as dbt_strat
 
 
-def test_gce_metadata_probe_bounds_blocking_dns_and_caches_miss():
+def test_gce_metadata_probe_bounds_blocking_dns_and_does_not_cache_timeout():
     principal._reset_principal_cache()
     release_event = threading.Event()
 
@@ -31,7 +31,7 @@ def test_gce_metadata_probe_bounds_blocking_dns_and_caches_miss():
     assert res1 is None
     assert res2 is None
     assert elapsed < 0.6
-    assert mock_get.call_count == 1
+    assert mock_get.call_count == 2  # timeouts are not cached; retries stay semaphore-bounded
 
 
 def test_gce_metadata_probe_semaphore_exhaustion_does_not_poison_cache():
@@ -262,3 +262,34 @@ def test_resolve_principal_uses_hook_get_credentials_when_extra_dejson_empty(mon
         principal._resolve_principal(SimpleNamespace(gcp_conn_id="google_cloud_default"))
         == "wi@proj.iam.gserviceaccount.com"
     )
+
+
+def test_gce_metadata_probe_short_budget_timeout_does_not_poison_cache():
+    principal._reset_principal_cache()
+    release_event = threading.Event()
+    sem = threading.BoundedSemaphore(2)
+    fake_resp = SimpleNamespace(status_code=200, text="svc@my-proj.iam.gserviceaccount.com")
+    calls = []
+
+    def get(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            release_event.wait(timeout=5.0)
+            raise RuntimeError("slow")
+        return fake_resp
+
+    try:
+        with patch.object(principal, "_METADATA_THREAD_SEMAPHORE", sem):
+            with patch("requests.get", side_effect=get):
+                assert principal._probe_gce_metadata_email(0.01) is None
+                assert principal._probe_gce_metadata_email() == "svc@my-proj.iam.gserviceaccount.com"
+    finally:
+        release_event.set()
+        for _ in range(100):
+            if sem.acquire(blocking=False):
+                sem.release()
+                if sem._value == 2:  # type: ignore[attr-defined]
+                    break
+            time.sleep(0.01)
+        principal._reset_principal_cache()
+    assert len(calls) == 2
