@@ -43,8 +43,7 @@ _DBT_HINT_KEYWORDS = DBT_OPERATOR_KEYWORDS
 NON_QUERY_BQ_OPERATORS = (
     "bigquerydeletedataset", "bigquerydeletetable", "bigquerycreateemptytable",
     "bigquerycreateemptydataset", "bigquerycreatetable", "bigquerycreateexternaltable",
-    "gcstobigquery", "bigquerytogcs",
-    "bigquerytobigquery", "bigquerygetdataset", "bigquerygetdatasettables",
+    "bigquerygetdataset", "bigquerygetdatasettables",
     "bigquerygetdata", "bigqueryupdatetable",
     "bigquerypatchtable", "bigqueryupserttable"
 )

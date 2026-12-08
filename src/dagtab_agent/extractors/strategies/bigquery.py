@@ -15,13 +15,14 @@ from ..identifiers import (
 log = logging.getLogger(__name__)
 
 
-def _extract_bigquery_id(ti: object) -> Optional[Dict[str, Any]]:
+def _extract_bigquery_id(ti: object, task: Optional[object] = None) -> Optional[Dict[str, Any]]:
     """
     Extracts BigQuery job ID(s) from a TaskInstance via XCom or operator attributes.
     Supports single job IDs, fanout job ID lists, and mapped task instances.
     """
     try:
-        task = getattr(ti, "task", None)
+        if task is None:
+            task = getattr(ti, "task", None)
         cfg = getattr(task, "configuration", None) or {}
         raw_ref = cfg.get("jobReference") if isinstance(cfg, dict) else None
         job_ref = raw_ref if isinstance(raw_ref, dict) else {}
@@ -77,7 +78,7 @@ def _extract_bigquery_id(ti: object) -> Optional[Dict[str, Any]]:
                 }
 
         # Fallback to in-memory operator job ID attribute
-        fallback_job_id = getattr(getattr(ti, "task", None), "job_id", None)
+        fallback_job_id = getattr(task, "job_id", None)
         if isinstance(fallback_job_id, list):
             fanout_meta = _collect_fanout_job_ids(
                 fallback_job_id, _is_valid_bq_job_id, project_id=project_id, location=location

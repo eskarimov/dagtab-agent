@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from .identifiers import (
     DBT_OPERATOR_KEYWORDS,
@@ -31,7 +31,11 @@ from .identifiers import (
 )
 from .principal import _resolve_principal
 from .strategies.bigquery import _extract_bigquery_id
-from .strategies.containers import _has_bq_or_dbt_hint, _task_is_scan_candidate
+from .strategies.containers import (
+    _classify_generic_hints,
+    _has_bq_or_dbt_hint,
+    _task_is_scan_candidate,
+)
 from .strategies.dbt import (
     extract_dbt_metadata,
     is_dbt_operator,
@@ -144,15 +148,19 @@ def extract_job_metadata(
     tid_str = ti_task_id if isinstance(ti_task_id, str) else ""
 
     is_bq_operator = ("bigquery" in op_lower) or is_bq_sql_operator
-    has_generic_hint: Optional[bool] = None
+    generic_hints: Optional[Tuple[bool, bool]] = None
+
+    def _get_generic_hints() -> Tuple[bool, bool]:
+        nonlocal generic_hints
+        if generic_hints is None:
+            generic_hints = _classify_generic_hints(task, op_lower, task_id=tid_str)
+        return generic_hints
 
     def _get_generic_hint() -> bool:
-        nonlocal has_generic_hint
-        if has_generic_hint is None:
-            has_generic_hint = _has_bq_or_dbt_hint(task, op_lower, task_id=tid_str)
-        return has_generic_hint
+        return any(_get_generic_hints())
 
     taskflow_has_hint = is_taskflow and _get_generic_hint()
+    python_has_bq_hint = ("python" in op_lower) and _get_generic_hints()[0]
     tid_lower = tid_str.lower()
     has_dbt_hint = (
         is_dbt_operator(op_lower)
@@ -161,8 +169,8 @@ def extract_job_metadata(
         or (not is_bq_operator and _get_generic_hint())
     )
 
-    if is_bq_operator or taskflow_has_hint:
-        bq_metadata = _extract_bigquery_id(task_instance)
+    if is_bq_operator or taskflow_has_hint or python_has_bq_hint:
+        bq_metadata = _extract_bigquery_id(task_instance, task=task)
         if bq_metadata:
             if has_dbt_hint and not bq_metadata.get("dbt_model"):
                 dbt_meta = extract_dbt_metadata(task_instance, task)
@@ -299,6 +307,14 @@ def extract_job_metadata(
             elif is_taskflow:
                 if not task_failed:
                     result["allow_unlabeled"] = True
+            elif (
+                not task_failed
+                and not is_dbt_operator(op_lower)
+                and any(k in op_lower for k in ("python", "bash", "k8s", "kubernetes", "docker", "gke"))
+            ):
+                has_generic_bq_hint, has_generic_dbt_hint = _get_generic_hints()
+                if has_generic_bq_hint and not has_generic_dbt_hint:
+                    result["allow_unlabeled"] = True
 
             if result.get("allow_unlabeled") and task is not None:
                 principal = _resolve_principal(task)
@@ -324,6 +340,7 @@ __all__ = [
     "_split_qualified_job_id",
     "_extract_bigquery_id",
     "_resolve_principal",
+    "_classify_generic_hints",
     "_has_bq_or_dbt_hint",
     "_task_is_scan_candidate",
     "_MAX_FANOUT_JOB_IDS",
