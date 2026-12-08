@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import threading
+import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-log = logging.getLogger(__name__)
+from dagtab_agent.boundary import _safe_agent_log
 
 _METADATA_TIMEOUT_SECONDS = 0.3
 _MAX_CREDENTIAL_FILE_BYTES = 65536
 _GCE_METADATA_LOCK = threading.Lock()
 _GCE_METADATA_CACHE: Dict[str, Optional[str]] = {}
+_CONNECTION_THREAD_SEMAPHORE = threading.BoundedSemaphore(4)
 _CREDENTIAL_THREAD_SEMAPHORE = threading.BoundedSemaphore(4)
 _METADATA_THREAD_SEMAPHORE = threading.BoundedSemaphore(4)
 
@@ -27,10 +28,12 @@ def _run_bounded_probe(
     *,
     timeout: float,
     semaphore: threading.BoundedSemaphore,
-) -> Tuple[bool, Optional[str]]:
-    """Run a potentially blocking probe in a bounded daemon thread, returning (probe_ran, value)."""
+) -> Tuple[bool, bool, Optional[str]]:
+    """Run a potentially blocking probe in a bounded daemon thread, returning (probe_ran, timed_out, value)."""
+    if timeout <= 0:
+        return False, False, None
     if not semaphore.acquire(blocking=False):
-        return False, None
+        return False, False, None
     result_box: List[Optional[str]] = []
 
     def _runner() -> None:
@@ -46,13 +49,17 @@ def _run_bounded_probe(
         thread.start()
     except Exception:
         semaphore.release()
-        return False, None
+        return False, False, None
     thread.join(timeout=timeout)
-    return True, (result_box[0] if result_box else None)
+    timed_out = thread.is_alive()
+    return True, timed_out, (result_box[0] if result_box else None)
 
 
-def _probe_gce_metadata_email() -> Optional[str]:
+def _probe_gce_metadata_email(timeout: Optional[float] = None) -> Optional[str]:
     """Probe the GCE metadata server once per host per process, caching both hits and misses."""
+    effective_timeout = _METADATA_TIMEOUT_SECONDS if timeout is None else timeout
+    if effective_timeout <= 0:
+        return None
     metadata_host = os.getenv("GCE_METADATA_HOST", "metadata.google.internal").strip() or "metadata.google.internal"
     with _GCE_METADATA_LOCK:
         if metadata_host in _GCE_METADATA_CACHE:
@@ -71,9 +78,9 @@ def _probe_gce_metadata_email() -> Optional[str]:
             return _valid_email(getattr(resp, "text", None))
         return None
 
-    probe_ran, email = _run_bounded_probe(
+    probe_ran, _, email = _run_bounded_probe(
         _fetch_metadata_email,
-        timeout=_METADATA_TIMEOUT_SECONDS,
+        timeout=effective_timeout,
         semaphore=_METADATA_THREAD_SEMAPHORE,
     )
     if probe_ran:
@@ -164,31 +171,47 @@ def _resolve_principal(task: object) -> Optional[str]:
         else:
             conn_id = conn_id.strip()
 
+        deadline = time.monotonic() + _METADATA_TIMEOUT_SECONDS
         hook = None
-        got_connection_extra_dict = False
         try:
             from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
             hook = GoogleBaseHook(gcp_conn_id=conn_id)
-            conn = hook.get_connection(conn_id)
-            extra_dejson = getattr(conn, "extra_dejson", None)
-            if isinstance(extra_dejson, dict):
-                got_connection_extra_dict = True
-                email = _extract_from_extra_dejson(extra_dejson)
+            remaining = max(0.0, deadline - time.monotonic())
+            if remaining > 0:
+                def _fetch_google_conn() -> Optional[str]:
+                    conn = hook.get_connection(conn_id)
+                    return _extract_from_extra_dejson(getattr(conn, "extra_dejson", None))
+
+                _, timed_out, email = _run_bounded_probe(
+                    _fetch_google_conn,
+                    timeout=remaining,
+                    semaphore=_CONNECTION_THREAD_SEMAPHORE,
+                )
                 if email:
                     return email
+                if timed_out:
+                    return None
         except Exception:
             pass
 
         if hook is None:
             try:
                 from airflow.hooks.base import BaseHook
-                conn = BaseHook.get_connection(conn_id)
-                extra_dejson = getattr(conn, "extra_dejson", None)
-                if isinstance(extra_dejson, dict):
-                    got_connection_extra_dict = True
-                    email = _extract_from_extra_dejson(extra_dejson)
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining > 0:
+                    def _fetch_base_conn() -> Optional[str]:
+                        conn = BaseHook.get_connection(conn_id)
+                        return _extract_from_extra_dejson(getattr(conn, "extra_dejson", None))
+
+                    _, timed_out, email = _run_bounded_probe(
+                        _fetch_base_conn,
+                        timeout=remaining,
+                        semaphore=_CONNECTION_THREAD_SEMAPHORE,
+                    )
                     if email:
                         return email
+                    if timed_out:
+                        return None
             except Exception:
                 pass
 
@@ -196,22 +219,26 @@ def _resolve_principal(task: object) -> Optional[str]:
         if email:
             return email
 
-        email = _probe_gce_metadata_email()
-        if email:
-            return email
-
-        if hook is not None and not got_connection_extra_dict and callable(getattr(hook, "get_credentials", None)):
-            def _fetch_hook_creds() -> Optional[str]:
-                creds = hook.get_credentials()
-                return _valid_email(getattr(creds, "service_account_email", None))
-
-            _, email = _run_bounded_probe(
-                _fetch_hook_creds,
-                timeout=_METADATA_TIMEOUT_SECONDS,
-                semaphore=_CREDENTIAL_THREAD_SEMAPHORE,
-            )
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining > 0:
+            email = _probe_gce_metadata_email(timeout=remaining)
             if email:
                 return email
+
+        if hook is not None and callable(getattr(hook, "get_credentials", None)):
+            remaining = max(0.0, deadline - time.monotonic())
+            if remaining > 0:
+                def _fetch_hook_creds() -> Optional[str]:
+                    creds = hook.get_credentials()
+                    return _valid_email(getattr(creds, "service_account_email", None))
+
+                _, _, email = _run_bounded_probe(
+                    _fetch_hook_creds,
+                    timeout=remaining,
+                    semaphore=_CREDENTIAL_THREAD_SEMAPHORE,
+                )
+                if email:
+                    return email
     except Exception as e:
-        log.debug(f"Failed to resolve execution principal: {e}")
+        _safe_agent_log(f"Failed to resolve execution principal: {e}", level="debug")
     return None

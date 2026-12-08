@@ -863,7 +863,9 @@ def test_hook_get_credentials_fallback_respects_semaphore_cap(monkeypatch):
         with patch.object(principal_mod, "_probe_gce_metadata_email", return_value=None), \
              patch.object(threading, "Thread", wraps=threading.Thread) as mock_thread:
             assert _resolve_principal(task) is None
-            mock_thread.assert_not_called()
+            # Only the bounded get_connection probe thread should be spawned;
+            # exhausted _CREDENTIAL_THREAD_SEMAPHORE must block the credential thread.
+            assert mock_thread.call_count == 1
             mock_hook.get_credentials.assert_not_called()
     finally:
         for _ in range(acquired):

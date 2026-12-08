@@ -200,3 +200,65 @@ def test_qualified_job_id_overrides_defaults_across_xcom_fanout_and_listener():
     assert sent[0]["cloud_metadata"]["job_id"] == "job_listener_1"
     assert sent[0]["cloud_metadata"]["project_id"] == "proj-b"
     assert sent[0]["cloud_metadata"]["location"] == "EU"
+
+
+def test_resolve_principal_bounds_hanging_get_connection_and_short_circuits(monkeypatch):
+    import sys
+
+    release_event = threading.Event()
+    cred_calls = []
+
+    class StubGoogleBaseHook:
+        def __init__(self, gcp_conn_id="google_cloud_default"):
+            self.gcp_conn_id = gcp_conn_id
+
+        def get_connection(self, conn_id):
+            release_event.wait(timeout=2.0)
+            return SimpleNamespace(
+                extra_dejson={"keyfile_dict": {"client_email": "slow@proj.iam.gserviceaccount.com"}}
+            )
+
+        def get_credentials(self):
+            cred_calls.append(1)
+            return SimpleNamespace(service_account_email="late@proj.iam.gserviceaccount.com")
+
+    stub_mod = SimpleNamespace(GoogleBaseHook=StubGoogleBaseHook)
+    monkeypatch.setitem(sys.modules, "airflow.providers.google.common.hooks.base_google", stub_mod)
+    monkeypatch.setattr(principal, "_probe_gce_metadata_email", lambda *a, **kw: None)
+    monkeypatch.setattr(principal, "_METADATA_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+
+    t0 = time.monotonic()
+    try:
+        res = principal._resolve_principal(SimpleNamespace(gcp_conn_id="my_gcp"))
+        elapsed = time.monotonic() - t0
+    finally:
+        release_event.set()
+
+    assert res is None
+    assert elapsed < 0.2
+    assert cred_calls == []
+
+
+def test_resolve_principal_uses_hook_get_credentials_when_extra_dejson_empty(monkeypatch):
+    import sys
+
+    class StubGoogleBaseHook:
+        def __init__(self, gcp_conn_id="google_cloud_default"):
+            self.gcp_conn_id = gcp_conn_id
+
+        def get_connection(self, conn_id):
+            return SimpleNamespace(extra_dejson={})
+
+        def get_credentials(self):
+            return SimpleNamespace(service_account_email="wi@proj.iam.gserviceaccount.com")
+
+    stub_mod = SimpleNamespace(GoogleBaseHook=StubGoogleBaseHook)
+    monkeypatch.setitem(sys.modules, "airflow.providers.google.common.hooks.base_google", stub_mod)
+    monkeypatch.setattr(principal, "_probe_gce_metadata_email", lambda *a, **kw: None)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+
+    assert (
+        principal._resolve_principal(SimpleNamespace(gcp_conn_id="google_cloud_default"))
+        == "wi@proj.iam.gserviceaccount.com"
+    )
