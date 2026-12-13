@@ -1060,3 +1060,126 @@ def test_diagnose_passes_allow_redirects_false(monkeypatch, capsys):
     assert "redirect" in out.lower()
     assert "https://other.example/diagnose" in out
 
+
+# ===========================================================================
+# 10. Task 7: Airflow 3.0 thread safety, principal email validation,
+#     has_dbt_hint, non-tautological is_exec, and failed generic scan pruning
+# ===========================================================================
+
+def test_principal_skips_daemon_thread_hook_under_airflow3_task_sdk(tmp_path, monkeypatch):
+    """Under Airflow 3 Task SDK (airflow.sdk loaded), skip daemon-thread hook probes and resolve GAC/GCE directly."""
+    import sys
+    import threading
+    from dagtab_agent.extractors import principal as principal_mod
+
+    gac_file = tmp_path / "af3-sa.json"
+    gac_file.write_text(json.dumps({"client_email": "af3-gac@proj.iam.gserviceaccount.com"}), encoding="utf-8")
+
+    mock_google_mod = MagicMock()
+    mock_base_mod = MagicMock()
+    monkeypatch.setitem(sys.modules, "airflow.sdk", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "airflow.providers.google.common.hooks.base_google", mock_google_mod)
+    monkeypatch.setitem(sys.modules, "airflow.hooks.base", mock_base_mod)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(gac_file))
+    principal_mod._reset_principal_cache()
+
+    task = SimpleNamespace(
+        impersonation_chain=None,
+        service_account_email=None,
+        principal_email=None,
+        gcp_conn_id="google_cloud_default",
+    )
+
+    try:
+        with patch.object(threading, "Thread", wraps=threading.Thread) as mock_thread:
+            assert _resolve_principal(task) == "af3-gac@proj.iam.gserviceaccount.com"
+            mock_thread.assert_not_called()
+            mock_google_mod.GoogleBaseHook.assert_not_called()
+            mock_base_mod.BaseHook.get_connection.assert_not_called()
+
+        # Without GAC, still skips hooks and falls through to GCE metadata
+        monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+        principal_mod._reset_principal_cache()
+        mock_resp = MagicMock(status_code=200, text="af3-gce@proj.iam.gserviceaccount.com")
+        with patch("requests.get", return_value=mock_resp):
+            assert _resolve_principal(task) == "af3-gce@proj.iam.gserviceaccount.com"
+            mock_google_mod.GoogleBaseHook.assert_not_called()
+            mock_base_mod.BaseHook.get_connection.assert_not_called()
+    finally:
+        principal_mod._reset_principal_cache()
+
+
+def test_valid_email_rejects_connection_uri():
+    """_valid_email must reject connection URIs and malformed addresses while accepting valid emails."""
+    from dagtab_agent.extractors.principal import _valid_email
+
+    assert _valid_email("user:pass@host") is None
+    assert _valid_email("user:pass@host.example.com") is None
+    assert _valid_email("user@localhost") is None
+    assert _valid_email("bad email@example.com") is None
+    assert _valid_email("sa@proj.iam.gserviceaccount.com") == "sa@proj.iam.gserviceaccount.com"
+
+
+def test_has_dbt_hint_false_for_plain_bq_bash_operator(monkeypatch):
+    """Pure BashOperator(bash_command='bq query ...') must not invoke extract_dbt_metadata or pull bigquery_job_id."""
+    pulled_keys = []
+
+    def _xcom_pull(task_ids=None, key=None, **kwargs):
+        pulled_keys.append(key)
+        return None
+
+    task = SimpleNamespace(operator_name="BashOperator", bash_command="bq query --use_legacy_sql=false 'SELECT 1'")
+    ti = SimpleNamespace(
+        task=task,
+        task_id="run_bq_cli",
+        dag_id="etl_dag",
+        state="success",
+        start_date=datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc),
+        end_date=datetime(2026, 12, 13, 10, 5, tzinfo=timezone.utc),
+        xcom_pull=_xcom_pull,
+    )
+    monkeypatch.setattr("dagtab_agent.extractors._resolve_principal", lambda t: "cli@proj.iam.gserviceaccount.com")
+
+    with patch("dagtab_agent.extractors.extract_dbt_metadata") as mock_dbt:
+        meta = extract_job_metadata(ti, task=task)
+
+    assert meta is not None
+    assert meta["provider"] == "gcp_bigquery_scan"
+    assert meta["allow_unlabeled"] is True
+    mock_dbt.assert_not_called()
+    assert "bigquery_job_id" not in pulled_keys
+
+
+def test_is_exec_false_for_bigquery_get_table_operator():
+    """BigQueryGetTableOperator must not be tautologically treated as a query execution operator."""
+    task = SimpleNamespace(operator_name="BigQueryGetTableOperator", project_id="my-proj", location="US")
+    ti = _make_ti(
+        task=task,
+        xcom={},
+        start_date=datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc),
+        end_date=datetime(2026, 12, 13, 10, 1, tzinfo=timezone.utc),
+        state="success",
+    )
+
+    meta = extract_job_metadata(ti, task=task)
+    assert meta is not None
+    assert meta["provider"] == "gcp_bigquery_scan"
+    assert meta.get("allow_unlabeled") is not True
+
+
+def test_failed_non_dbt_bash_task_without_allow_unlabeled_returns_none():
+    """Failed generic scan task that cannot match labeled or unlabeled jobs returns None."""
+    task = SimpleNamespace(operator_name="BashOperator", bash_command="bq query --use_legacy_sql=false 'SELECT 1'")
+    ti = _make_ti(
+        task=task,
+        xcom={},
+        task_id="run_bq_cli_fail",
+        start_date=datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc),
+        end_date=datetime(2026, 12, 13, 10, 1, tzinfo=timezone.utc),
+        state="failed",
+    )
+
+    meta = extract_job_metadata(ti, task=task, is_failed=True)
+    assert meta is None
+
+

@@ -138,7 +138,7 @@ def _classify_operator(
         is_dbt_operator(op_lower)
         or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
         or "cosmos" in tid_lower
-        or (not is_bq_operator and any(_get_generic_hints()))
+        or (not is_bq_operator and _get_generic_hints()[1])
     )
 
     return {
@@ -228,7 +228,7 @@ def _apply_unlabeled_policy(
     is_failed: Optional[bool],
     parsed_start: Optional[datetime],
     parsed_end: Optional[datetime],
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
     """Determines whether unlabeled BigQuery job matching is permitted and attaches principal."""
     if is_failed is None:
         state = getattr(task_instance, "state", None)
@@ -242,7 +242,10 @@ def _apply_unlabeled_policy(
 
     op_lower = cls_info["op_lower"]
     if cls_info["is_bq_operator"]:
-        is_exec = cls_info["is_bq_sql_operator"] or any(k in op_lower for k in ("insertjob", "execute", "query", "check"))
+        op_without_bq = op_lower.replace("bigquery", "")
+        is_exec = cls_info["is_bq_sql_operator"] or any(
+            k in op_without_bq for k in ("insertjob", "execute", "query", "check")
+        )
         if not is_exec and task is not None:
             cfg = getattr(task, "configuration", None)
             if isinstance(cfg, dict) and ("query" in cfg or "jobReference" in cfg):
@@ -285,6 +288,14 @@ def _apply_unlabeled_policy(
         has_generic_bq_hint, has_generic_dbt_hint = cls_info["get_generic_hints"]()
         if has_generic_bq_hint and not has_generic_dbt_hint:
             result["allow_unlabeled"] = True
+
+    if (
+        task_failed
+        and not cls_info["is_bq_operator"]
+        and not cls_info["has_dbt_hint"]
+        and not result.get("allow_unlabeled")
+    ):
+        return None
 
     if result.get("allow_unlabeled") and task is not None:
         principal = _resolve_principal(task)

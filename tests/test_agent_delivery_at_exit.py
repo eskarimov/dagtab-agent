@@ -70,7 +70,7 @@ _handle_task_completion(ti, "test_hook")
 os._exit(0)
 """
     agent_src = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "agent", "src")
+        os.path.join(os.path.dirname(__file__), "..", "src")
     )
     env = os.environ.copy()
     env["PYTHONPATH"] = f"{agent_src}:{env.get('PYTHONPATH', '')}"
@@ -115,7 +115,7 @@ _handle_task_completion(ti, "test_hook")
 os._exit(0)
 """
     agent_src = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "agent", "src")
+        os.path.join(os.path.dirname(__file__), "..", "src")
     )
     env = os.environ.copy()
     env["PYTHONPATH"] = f"{agent_src}:{env.get('PYTHONPATH', '')}"
@@ -176,7 +176,7 @@ if elapsed > max_allowed:
 sys.exit(0)
 """
     agent_src = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "agent", "src")
+        os.path.join(os.path.dirname(__file__), "..", "src")
     )
     env = os.environ.copy()
     env["PYTHONPATH"] = f"{agent_src}:{env.get('PYTHONPATH', '')}"

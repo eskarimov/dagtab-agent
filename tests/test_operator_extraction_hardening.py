@@ -112,12 +112,10 @@ def test_python_operator_partial_and_wrapped_scan_fallback(monkeypatch):
     assert meta["allow_unlabeled"] is True
     assert meta["principal_email"] == "py-etl@proj.iam.gserviceaccount.com"
 
-    # Failed generic PythonOperator should NOT set allow_unlabeled
+    # Failed non-dbt generic PythonOperator cannot match labeled or unlabeled jobs, so it returns None
     ti_failed = _make_ti(task=task, xcom={}, state="failed")
     meta_failed = extract_job_metadata(ti_failed, task=task)
-    assert meta_failed is not None
-    assert meta_failed["provider"] == "gcp_bigquery_scan"
-    assert "allow_unlabeled" not in meta_failed
+    assert meta_failed is None
 
 
 def test_bash_bq_sets_allow_unlabeled_but_bash_dbt_does_not(monkeypatch):

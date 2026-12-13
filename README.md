@@ -148,9 +148,9 @@ query-comment:
   job-label: true
   comment: |
     {
-      "airflow_dag_id": "{{ env_var('AIRFLOW_CTX_DAG_ID', '') | lower }}",
-      "airflow_task_id": "{{ env_var('AIRFLOW_CTX_TASK_ID', '') | lower }}",
-      "node_id": "{{ node.unique_id if node else '' }}"
+      "airflow_dag_id": "{{ env_var('AIRFLOW_CTX_DAG_ID', '') | lower | replace('.', '_') | replace(' ', '_') | replace('/', '_') | truncate(63, True, '') }}",
+      "airflow_task_id": "{{ env_var('AIRFLOW_CTX_TASK_ID', '') | lower | replace('.', '_') | replace(' ', '_') | replace('/', '_') | truncate(63, True, '') }}",
+      "node_id": "{{ (node.unique_id if node else '') | lower | replace('.', '_') | replace(' ', '_') | replace('/', '_') | truncate(63, True, '') }}"
     }
 ```
 

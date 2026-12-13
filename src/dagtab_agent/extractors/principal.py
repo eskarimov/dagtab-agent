@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import sys
 import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from dagtab_agent.boundary import _safe_agent_log
+
+_EMAIL_RE = re.compile(r"[^@\s:]+@[^@\s:]+\.[^@\s:]+")
 
 _METADATA_TIMEOUT_SECONDS = 0.3
 _MAX_CREDENTIAL_FILE_BYTES = 65536
@@ -90,15 +94,15 @@ def _probe_gce_metadata_email(timeout: Optional[float] = None) -> Optional[str]:
 
 
 def _valid_email(val: object) -> Optional[str]:
-    if isinstance(val, str) and not type(val).__name__.endswith("Mock"):
+    if isinstance(val, str):
         cand = val.strip()
-        if "@" in cand and cand.lower() != "default":
+        if cand.lower() != "default" and _EMAIL_RE.fullmatch(cand):
             return cand
     return None
 
 
 def _extract_from_impersonation_chain(impersonation: object) -> Optional[str]:
-    if not impersonation or type(impersonation).__name__.endswith("Mock"):
+    if not impersonation:
         return None
     if isinstance(impersonation, (list, tuple)):
         return _valid_email(str(impersonation[-1]))
@@ -173,38 +177,18 @@ def _resolve_principal(task: object) -> Optional[str]:
 
         deadline = time.monotonic() + _METADATA_TIMEOUT_SECONDS
         hook = None
-        try:
-            from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
-            hook = GoogleBaseHook(gcp_conn_id=conn_id)
-            remaining = max(0.0, deadline - time.monotonic())
-            if remaining > 0:
-                def _fetch_google_conn() -> Optional[str]:
-                    conn = hook.get_connection(conn_id)
-                    return _extract_from_extra_dejson(getattr(conn, "extra_dejson", None))
-
-                _, timed_out, email = _run_bounded_probe(
-                    _fetch_google_conn,
-                    timeout=remaining,
-                    semaphore=_CONNECTION_THREAD_SEMAPHORE,
-                )
-                if email:
-                    return email
-                if timed_out:
-                    return None
-        except Exception:
-            pass
-
-        if hook is None:
+        if "airflow.sdk" not in sys.modules:
             try:
-                from airflow.hooks.base import BaseHook
+                from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
+                hook = GoogleBaseHook(gcp_conn_id=conn_id)
                 remaining = max(0.0, deadline - time.monotonic())
                 if remaining > 0:
-                    def _fetch_base_conn() -> Optional[str]:
-                        conn = BaseHook.get_connection(conn_id)
+                    def _fetch_google_conn() -> Optional[str]:
+                        conn = hook.get_connection(conn_id)
                         return _extract_from_extra_dejson(getattr(conn, "extra_dejson", None))
 
                     _, timed_out, email = _run_bounded_probe(
-                        _fetch_base_conn,
+                        _fetch_google_conn,
                         timeout=remaining,
                         semaphore=_CONNECTION_THREAD_SEMAPHORE,
                     )
@@ -214,6 +198,27 @@ def _resolve_principal(task: object) -> Optional[str]:
                         return None
             except Exception:
                 pass
+
+            if hook is None:
+                try:
+                    from airflow.hooks.base import BaseHook
+                    remaining = max(0.0, deadline - time.monotonic())
+                    if remaining > 0:
+                        def _fetch_base_conn() -> Optional[str]:
+                            conn = BaseHook.get_connection(conn_id)
+                            return _extract_from_extra_dejson(getattr(conn, "extra_dejson", None))
+
+                        _, timed_out, email = _run_bounded_probe(
+                            _fetch_base_conn,
+                            timeout=remaining,
+                            semaphore=_CONNECTION_THREAD_SEMAPHORE,
+                        )
+                        if email:
+                            return email
+                        if timed_out:
+                            return None
+                except Exception:
+                    pass
 
         email = _extract_client_email_from_json_file(os.getenv("GOOGLE_APPLICATION_CREDENTIALS"))
         if email:

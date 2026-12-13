@@ -44,21 +44,57 @@ _MAX_ATTR_TEXT_BYTES = 8192
 _MAX_TOTAL_ATTR_BYTES = 16384
 
 
+def _append_bounded(
+    parts: List[str],
+    raw: object,
+    *,
+    max_parts: int,
+    max_len: int,
+    current_len: int = 0,
+) -> int:
+    """Clip, strip, and lowercase a string into `parts` while respecting `max_parts` and `max_len`."""
+    if not isinstance(raw, str) or len(parts) >= max_parts or current_len >= max_len:
+        return current_len
+    clipped = raw[: max_len - current_len].strip().lower()
+    if not clipped:
+        return current_len
+    parts.append(clipped)
+    return current_len + len(clipped) + 1
+
+
 def _collect_attr_texts(task: object, attrs: Tuple[str, ...], include_callables: bool = False) -> List[str]:
     concrete_texts: List[str] = []
     total_bytes = 0
+
+    def _remaining() -> int:
+        return min(_MAX_ATTR_TEXT_BYTES, _MAX_TOTAL_ATTR_BYTES - total_bytes)
+
+    def _add_text(raw: object, *, strip: bool = True) -> None:
+        nonlocal total_bytes
+        rem = _remaining()
+        if rem <= 0 or not isinstance(raw, str):
+            return
+        clipped = raw[:rem].strip().lower() if strip else raw[:rem].lower()
+        if clipped:
+            concrete_texts.append(clipped)
+            total_bytes += len(clipped)
+
+    def _add_joined(tokens: List[str], limit: int) -> None:
+        nonlocal total_bytes
+        if not tokens or limit <= 0:
+            return
+        joined = " ".join(tokens)[:limit]
+        if joined:
+            concrete_texts.append(joined)
+            total_bytes += len(joined)
+
     for attr in attrs:
-        if total_bytes >= _MAX_TOTAL_ATTR_BYTES:
-            break
-        val = getattr(task, attr, None)
-        remaining = min(_MAX_ATTR_TEXT_BYTES, _MAX_TOTAL_ATTR_BYTES - total_bytes)
+        remaining = _remaining()
         if remaining <= 0:
             break
+        val = getattr(task, attr, None)
         if isinstance(val, str):
-            clipped = val[:remaining].strip().lower()
-            if clipped:
-                concrete_texts.append(clipped)
-                total_bytes += len(clipped)
+            _add_text(val)
         elif isinstance(val, (list, tuple, set)) and val:
             tokens: List[str] = []
             attr_bytes = 0
@@ -66,47 +102,30 @@ def _collect_attr_texts(task: object, attrs: Tuple[str, ...], include_callables:
                 if idx >= _MAX_ATTR_COLLECTION_ITEMS or attr_bytes >= remaining:
                     break
                 if isinstance(x, str):
-                    clipped = x[: remaining - attr_bytes].strip().lower()
-                    if clipped:
-                        tokens.append(clipped)
-                        attr_bytes += len(clipped) + 1
+                    attr_bytes = _append_bounded(
+                        tokens, x, max_parts=_MAX_ATTR_COLLECTION_ITEMS * 2, max_len=remaining, current_len=attr_bytes
+                    )
                 elif x is not None:
                     for sub_attr in ("name", "value"):
-                        if attr_bytes >= remaining:
-                            break
-                        sub_val = getattr(x, sub_attr, None)
-                        if isinstance(sub_val, str):
-                            clipped = sub_val[: remaining - attr_bytes].strip().lower()
-                            if clipped:
-                                tokens.append(clipped)
-                                attr_bytes += len(clipped) + 1
-            if tokens:
-                joined = " ".join(tokens)[:remaining]
-                if joined:
-                    concrete_texts.append(joined)
-                    total_bytes += len(joined)
+                        attr_bytes = _append_bounded(
+                            tokens,
+                            getattr(x, sub_attr, None),
+                            max_parts=_MAX_ATTR_COLLECTION_ITEMS * 2,
+                            max_len=remaining,
+                            current_len=attr_bytes,
+                        )
+            _add_joined(tokens, remaining)
         elif isinstance(val, dict) and val:
             tokens = []
             attr_bytes = 0
             for idx, (k, v) in enumerate(val.items()):
                 if idx >= _MAX_ATTR_COLLECTION_ITEMS or attr_bytes >= remaining:
                     break
-                pair: List[str] = []
                 for part in (k, v):
-                    if attr_bytes >= remaining:
-                        break
-                    if isinstance(part, str):
-                        clipped = part[: remaining - attr_bytes].strip().lower()
-                        if clipped:
-                            pair.append(clipped)
-                            attr_bytes += len(clipped) + 1
-                if pair:
-                    tokens.append(" ".join(pair))
-            if tokens:
-                joined = " ".join(tokens)[:remaining]
-                if joined:
-                    concrete_texts.append(joined)
-                    total_bytes += len(joined)
+                    attr_bytes = _append_bounded(
+                        tokens, part, max_parts=_MAX_ATTR_COLLECTION_ITEMS * 2, max_len=remaining, current_len=attr_bytes
+                    )
+            _add_joined(tokens, remaining)
         elif include_callables and callable(val):
             fn = val
             for _ in range(8):
@@ -123,65 +142,39 @@ def _collect_attr_texts(task: object, attrs: Tuple[str, ...], include_callables:
 
             func_name = getattr(fn, "__name__", None)
             if isinstance(func_name, str) and func_name and not func_name.startswith("<"):
-                clipped = func_name[:remaining].lower()
-                concrete_texts.append(clipped)
-                total_bytes += len(clipped)
-                remaining = min(_MAX_ATTR_TEXT_BYTES, _MAX_TOTAL_ATTR_BYTES - total_bytes)
-            func_mod = getattr(fn, "__module__", None)
-            if remaining > 0 and isinstance(func_mod, str) and func_mod:
-                clipped = func_mod[:remaining].lower()
-                concrete_texts.append(clipped)
-                total_bytes += len(clipped)
-                remaining = min(_MAX_ATTR_TEXT_BYTES, _MAX_TOTAL_ATTR_BYTES - total_bytes)
-            func_doc = getattr(fn, "__doc__", None)
-            if remaining > 0 and isinstance(func_doc, str) and func_doc:
-                clipped = func_doc[:remaining].lower()
-                concrete_texts.append(clipped)
-                total_bytes += len(clipped)
-                remaining = min(_MAX_ATTR_TEXT_BYTES, _MAX_TOTAL_ATTR_BYTES - total_bytes)
+                _add_text(func_name, strip=False)
+            _add_text(getattr(fn, "__module__", None), strip=False)
+            _add_text(getattr(fn, "__doc__", None), strip=False)
 
             code = getattr(fn, "__code__", None)
             if code is None:
                 code = getattr(getattr(fn, "__func__", None), "__code__", None)
-            if remaining > 0 and code is not None:
+            if _remaining() > 0 and code is not None:
                 co_names = getattr(code, "co_names", ())
-                if isinstance(co_names, tuple) and co_names:
+                rem = _remaining()
+                if rem > 0 and isinstance(co_names, tuple) and co_names:
                     tokens = []
                     attr_bytes = 0
                     for idx, name in enumerate(co_names):
-                        if idx >= _MAX_ATTR_COLLECTION_ITEMS or attr_bytes >= remaining:
+                        if idx >= _MAX_ATTR_COLLECTION_ITEMS or attr_bytes >= rem:
                             break
-                        if isinstance(name, str):
-                            clipped = name[: remaining - attr_bytes].strip().lower()
-                            if clipped:
-                                tokens.append(clipped)
-                                attr_bytes += len(clipped) + 1
-                    if tokens:
-                        joined = " ".join(tokens)[:remaining]
-                        if joined:
-                            concrete_texts.append(joined)
-                            total_bytes += len(joined)
-                            remaining = min(_MAX_ATTR_TEXT_BYTES, _MAX_TOTAL_ATTR_BYTES - total_bytes)
+                        attr_bytes = _append_bounded(
+                            tokens, name, max_parts=_MAX_ATTR_COLLECTION_ITEMS, max_len=rem, current_len=attr_bytes
+                        )
+                    _add_joined(tokens, rem)
 
                 co_consts = getattr(code, "co_consts", ())
-                if remaining > 0 and isinstance(co_consts, tuple) and co_consts:
+                rem = _remaining()
+                if rem > 0 and isinstance(co_consts, tuple) and co_consts:
                     tokens = []
                     attr_bytes = 0
-                    const_count = 0
                     for const in co_consts:
-                        if const_count >= _MAX_CO_CONST_ITEMS or attr_bytes >= remaining:
+                        if len(tokens) >= _MAX_CO_CONST_ITEMS or attr_bytes >= rem:
                             break
-                        if isinstance(const, str):
-                            const_count += 1
-                            clipped = const[: remaining - attr_bytes].strip().lower()
-                            if clipped:
-                                tokens.append(clipped)
-                                attr_bytes += len(clipped) + 1
-                    if tokens:
-                        joined = " ".join(tokens)[:remaining]
-                        if joined:
-                            concrete_texts.append(joined)
-                            total_bytes += len(joined)
+                        attr_bytes = _append_bounded(
+                            tokens, const, max_parts=_MAX_CO_CONST_ITEMS, max_len=rem, current_len=attr_bytes
+                        )
+                    _add_joined(tokens, rem)
     return concrete_texts
 
 
