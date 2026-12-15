@@ -602,9 +602,9 @@ def test_send_batch_async_splits_by_48kb_and_emits_oversized_single_item():
 
 
 def test_client_url_normalization_and_whitespace_stripping(monkeypatch):
-    monkeypatch.delenv("EXPLAIN_IO_API_URL", raising=False)
-    monkeypatch.setenv("EXPLAIN_IO_BACKEND_URL", "https://api.dagtab.com/api/v1/ingest/")
-    monkeypatch.setenv("EXPLAIN_IO_API_KEY", "k")
+    monkeypatch.delenv("DAGTAB_API_URL", raising=False)
+    monkeypatch.setenv("DAGTAB_BACKEND_URL", "https://api.dagtab.com/api/v1/ingest/")
+    monkeypatch.setenv("DAGTAB_API_KEY", "k")
     _, _, api_url, _ = _get_config()
     assert api_url == "https://api.dagtab.com/api/v1/ingest"
 

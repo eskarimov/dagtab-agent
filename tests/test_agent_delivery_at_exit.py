@@ -55,8 +55,8 @@ import sys
 from unittest.mock import MagicMock
 from dagtab_agent.listener import _handle_task_completion
 
-os.environ["EXPLAIN_IO_API_KEY"] = "test_key_123"
-os.environ["EXPLAIN_IO_BACKEND_URL"] = "http://127.0.0.1:{port}"
+os.environ["DAGTAB_API_KEY"] = "test_key_123"
+os.environ["DAGTAB_BACKEND_URL"] = "http://127.0.0.1:{port}"
 
 ti = MagicMock()
 ti.dag_id = "test_dag"
@@ -100,8 +100,8 @@ import sys
 from unittest.mock import MagicMock
 from dagtab_agent.listener import _handle_task_completion
 
-os.environ["EXPLAIN_IO_API_KEY"] = "test_key_batch_123"
-os.environ["EXPLAIN_IO_BACKEND_URL"] = "http://127.0.0.1:{port}"
+os.environ["DAGTAB_API_KEY"] = "test_key_batch_123"
+os.environ["DAGTAB_BACKEND_URL"] = "http://127.0.0.1:{port}"
 
 ti = MagicMock()
 ti.dag_id = "test_dag_batch"
@@ -154,8 +154,8 @@ from unittest.mock import MagicMock
 from dagtab_agent.listener import _handle_task_completion
 from dagtab_agent.client import DEFAULT_JOIN_TIMEOUT
 
-os.environ["EXPLAIN_IO_API_KEY"] = "test_key_slow"
-os.environ["EXPLAIN_IO_BACKEND_URL"] = "http://127.0.0.1:{port}"
+os.environ["DAGTAB_API_KEY"] = "test_key_slow"
+os.environ["DAGTAB_BACKEND_URL"] = "http://127.0.0.1:{port}"
 
 ti = MagicMock()
 ti.dag_id = "test_dag_slow"

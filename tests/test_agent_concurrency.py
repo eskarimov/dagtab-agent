@@ -32,7 +32,7 @@ def test_agent_join_waits_for_request_completion():
         mock_resp.text = "ok"
         return mock_resp
 
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key", "EXPLAIN_IO_API_URL": "http://mock-api/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key", "DAGTAB_API_URL": "http://mock-api/ingest"}), \
          patch("requests.post", side_effect=mock_post):
         
         start = time.monotonic()
@@ -68,7 +68,7 @@ def test_50_task_dag_produces_50_events():
         mock_resp.text = '{"status":"saved"}'
         return mock_resp
 
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key", "EXPLAIN_IO_API_URL": "http://mock-api/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key", "DAGTAB_API_URL": "http://mock-api/ingest"}), \
          patch("requests.post", side_effect=mock_post):
 
         def run_worker(payload):
@@ -126,7 +126,7 @@ def test_send_event_handles_thread_start_runtime_error():
     """When threading.Thread.start raises RuntimeError (e.g. can't start new thread), send_event must not crash."""
     import dagtab_agent.client as agent_client
 
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key"}), \
          patch("threading.Thread.start", side_effect=RuntimeError("can't start new thread")):
         # Must not raise RuntimeError
         agent_client.send_event({"dag_id": "test_dag", "task_id": "task_1"})
@@ -166,7 +166,7 @@ def test_bounded_semaphore_32_thread_cap():
         return resp
 
     threads = []
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key", "EXPLAIN_IO_API_URL": "http://mock-api/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key", "DAGTAB_API_URL": "http://mock-api/ingest"}), \
          patch("requests.post", side_effect=blocked_post):
         for i in range(32):
             t = agent_client.send_event({"dag_id": "d", "task_id": f"t_{i}"})
@@ -222,7 +222,7 @@ def test_diagnose_calls_get_diagnose_endpoint_without_post_fallback():
     mock_resp.status_code = 404
     mock_resp.text = "Not found"
 
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key-12345678", "EXPLAIN_IO_API_URL": "http://mock-api/api/v1/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key-12345678", "DAGTAB_API_URL": "http://mock-api/api/v1/ingest"}), \
          patch("requests.get", return_value=mock_resp) as mock_get, \
          patch("requests.post") as mock_post:
         agent_client.diagnose()

@@ -641,8 +641,8 @@ def test_client_get_config_strips_whitespace_and_newlines(monkeypatch):
     """Secrets mounted from Kubernetes or .env often have trailing newlines."""
     from dagtab_agent.client import _get_config
 
-    monkeypatch.setenv("EXPLAIN_IO_API_KEY", "  exp_live_abc123\n")
-    monkeypatch.setenv("EXPLAIN_IO_API_URL", " https://api.dagtab.com/api/v1/ingest\r\n ")
+    monkeypatch.setenv("DAGTAB_API_KEY", "  exp_live_abc123\n")
+    monkeypatch.setenv("DAGTAB_API_URL", " https://api.dagtab.com/api/v1/ingest\r\n ")
 
     api_key, key_source, api_url, url_source = _get_config()
     assert api_key == "exp_live_abc123"

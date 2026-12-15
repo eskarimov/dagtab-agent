@@ -5,11 +5,9 @@ import types
 from dagtab_agent.client import DEFAULT_API_URL, _get_config
 
 
-def test_dagtab_env_vars_take_precedence_over_legacy(monkeypatch):
+def test_dagtab_env_vars_configure_key_and_url(monkeypatch):
     monkeypatch.setenv("DAGTAB_API_KEY", "dagtab-key-123")
-    monkeypatch.setenv("EXPLAIN_IO_API_KEY", "legacy-key-456")
     monkeypatch.setenv("DAGTAB_API_URL", "https://custom.dagtab.com/api/v1/ingest")
-    monkeypatch.setenv("EXPLAIN_IO_API_URL", "https://legacy.example.com/api/v1/ingest")
 
     key, key_src, url, url_src = _get_config()
     assert key == "dagtab-key-123"
@@ -21,9 +19,7 @@ def test_dagtab_env_vars_take_precedence_over_legacy(monkeypatch):
 def test_dagtab_backend_url_appends_ingest_path(monkeypatch):
     monkeypatch.setenv("DAGTAB_API_KEY", "dagtab-key-123")
     monkeypatch.delenv("DAGTAB_API_URL", raising=False)
-    monkeypatch.delenv("EXPLAIN_IO_API_URL", raising=False)
     monkeypatch.setenv("DAGTAB_BACKEND_URL", "https://api.dagtab.com/")
-    monkeypatch.delenv("EXPLAIN_IO_BACKEND_URL", raising=False)
 
     key, _, url, url_src = _get_config()
     assert key == "dagtab-key-123"
@@ -31,16 +27,13 @@ def test_dagtab_backend_url_appends_ingest_path(monkeypatch):
     assert url_src == "env"
 
 
-def test_legacy_explain_io_env_vars_work_as_fallback(monkeypatch):
-    monkeypatch.delenv("DAGTAB_API_KEY", raising=False)
+def test_dagtab_defaults_to_production_api_url(monkeypatch):
+    monkeypatch.setenv("DAGTAB_API_KEY", "dagtab-key-456")
     monkeypatch.delenv("DAGTAB_API_URL", raising=False)
     monkeypatch.delenv("DAGTAB_BACKEND_URL", raising=False)
-    monkeypatch.setenv("EXPLAIN_IO_API_KEY", "legacy-key-456")
-    monkeypatch.delenv("EXPLAIN_IO_API_URL", raising=False)
-    monkeypatch.delenv("EXPLAIN_IO_BACKEND_URL", raising=False)
 
     key, key_src, url, url_src = _get_config()
-    assert key == "legacy-key-456"
+    assert key == "dagtab-key-456"
     assert key_src == "env"
     assert url == DEFAULT_API_URL
     assert url_src == "default"

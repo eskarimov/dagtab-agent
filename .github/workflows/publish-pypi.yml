@@ -2,8 +2,13 @@ name: Publish to PyPI
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: pypi-publish
+  cancel-in-progress: false
 
 jobs:
   test-agent:
@@ -11,7 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ["3.9", "3.12"]
+        python-version: ["3.9", "3.12", "3.13"]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -36,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: pypi
     permissions:
-      id-token: write  # Mandatory for PyPI Trusted Publishing
+      id-token: write  # Mandatory for PyPI Trusted Publishing (OIDC)
       contents: read
 
     steps:
@@ -48,25 +53,53 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Check if version is already published on PyPI
+        id: check_version
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import tomllib
+          import urllib.error
+          import urllib.request
+
+          with open("pyproject.toml", "rb") as f:
+              data = tomllib.load(f)
+          pkg_name = data["project"]["name"]
+          pkg_version = data["project"]["version"]
+
+          published = False
+          url = f"https://pypi.org/pypi/{pkg_name}/json"
+          try:
+              with urllib.request.urlopen(url, timeout=15) as resp:
+                  pypi_data = json.loads(resp.read().decode("utf-8"))
+                  published = pkg_version in pypi_data.get("releases", {})
+          except urllib.error.HTTPError as exc:
+              if exc.code != 404:
+                  raise
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={pkg_version}\n")
+              out.write(f"should_publish={'false' if published else 'true'}\n")
+
+          if published:
+              print(f"::notice::{pkg_name}=={pkg_version} is already published on PyPI. Bump version in pyproject.toml to publish a new release.")
+          else:
+              print(f"Preparing to publish {pkg_name}=={pkg_version} to PyPI.")
+          PY
+
       - name: Install build tool
+        if: steps.check_version.outputs.should_publish == 'true'
         run: |
           python -m pip install --upgrade pip build
 
-      - name: Verify git tag matches pyproject.toml version
-        run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
-          PKG_VERSION=$(python -c "import tomllib; f = open('pyproject.toml', 'rb'); print(tomllib.load(f)['project']['version'])")
-          echo "Release tag version: $TAG_VERSION, Package version: $PKG_VERSION"
-          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
-            echo "::error::Tag version ($TAG_VERSION) does not match pyproject.toml version ($PKG_VERSION)"
-            exit 1
-          fi
-
       - name: Build the package
+        if: steps.check_version.outputs.should_publish == 'true'
         run: |
           python -m build
 
       - name: Verify built wheel in clean virtualenv
+        if: steps.check_version.outputs.should_publish == 'true'
         run: |
           python -m venv /tmp/verify-wheel-venv
           /tmp/verify-wheel-venv/bin/pip install --no-cache-dir dist/*.whl
@@ -74,6 +107,7 @@ jobs:
           /tmp/verify-wheel-venv/bin/python -c "import importlib, importlib.metadata, sys, types; from dagtab_agent import client, listener; from dagtab_agent.extractors import extract_job_metadata; eps = importlib.metadata.entry_points(group='airflow.plugins'); assert any(ep.name == 'dagtab_agent_plugin' for ep in eps), list(eps); sys.modules['airflow'] = types.ModuleType('airflow'); pm = types.ModuleType('airflow.plugins_manager'); pm.AirflowPlugin = type('AirflowPlugin', (), {}); sys.modules['airflow.plugins_manager'] = pm; import dagtab_agent; importlib.reload(dagtab_agent); from dagtab_agent import DagTabAgentPlugin; assert DagTabAgentPlugin.name == 'dagtab_agent_plugin' and len(DagTabAgentPlugin.listeners) == 1; print('Wheel verification passed:', DagTabAgentPlugin.name)"
 
       - name: Publish package distributions to PyPI
+        if: steps.check_version.outputs.should_publish == 'true'
         uses: pypa/gh-action-pypi-publish@v1.14.3
         with:
           packages-dir: dist/

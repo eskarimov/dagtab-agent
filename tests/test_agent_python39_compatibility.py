@@ -242,7 +242,7 @@ def test_send_event_and_batch_do_not_call_thread_join():
                         pytest.fail(f"{node.name} contains a call to .join(): {ast.dump(child)}")
 
     # 2. Runtime verification: mock Thread.join and assert it is never called
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key-fire-and-forget", "EXPLAIN_IO_API_URL": "http://mock-api/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key-fire-and-forget", "DAGTAB_API_URL": "http://mock-api/ingest"}), \
          patch("requests.post") as mock_post, \
          patch.object(threading.Thread, "join") as mock_thread_join:
         
@@ -277,7 +277,7 @@ def test_send_event_is_non_blocking_fire_and_forget():
         resp.text = "ok"
         return resp
 
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key", "EXPLAIN_IO_API_URL": "http://mock-api/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key", "DAGTAB_API_URL": "http://mock-api/ingest"}), \
          patch("requests.post", side_effect=slow_post):
 
         start = time.monotonic()

@@ -53,7 +53,7 @@ def test_send_events_batch_reuses_session_and_posts_all():
         mock_resp.text = '{"status":"saved","count":3}'
         return mock_resp
 
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key", "EXPLAIN_IO_API_URL": "http://mock-api/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key", "DAGTAB_API_URL": "http://mock-api/ingest"}), \
          patch("requests.Session.post", side_effect=mock_post):
         payloads = [
             {"dag_id": "dag1", "task_id": "task1", "job_id": "job_1"},
@@ -86,7 +86,7 @@ def test_send_events_batch_fallback_to_sequential_on_404_or_405(status_code):
             mock_resp.text = '{"status":"saved"}'
         return mock_resp
 
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key", "EXPLAIN_IO_API_URL": "http://mock-api/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key", "DAGTAB_API_URL": "http://mock-api/ingest"}), \
          patch("requests.Session.post", side_effect=mock_post):
         payloads = [
             {"dag_id": "dag1", "task_id": "task1", "job_id": "job_1"},
@@ -117,7 +117,7 @@ def test_send_events_batch_single_payload_posts_directly():
         mock_resp.text = '{"status":"saved"}'
         return mock_resp
 
-    with patch.dict(os.environ, {"EXPLAIN_IO_API_KEY": "test-key", "EXPLAIN_IO_API_URL": "http://mock-api/ingest"}), \
+    with patch.dict(os.environ, {"DAGTAB_API_KEY": "test-key", "DAGTAB_API_URL": "http://mock-api/ingest"}), \
          patch("requests.Session.post", side_effect=mock_post):
         payloads = [{"dag_id": "dag1", "task_id": "task1", "job_id": "job_single"}]
         thread = send_events_batch(payloads)

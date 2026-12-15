@@ -23,22 +23,15 @@ def _get_config():
 
     Priority (highest -> lowest):
       1. DAGTAB_* environment variables (DAGTAB_API_KEY, DAGTAB_API_URL, DAGTAB_BACKEND_URL)
-      2. Legacy EXPLAIN_IO_* environment variables (backward-compatible fallback)
-      3. Built-in defaults (API URL only)
+      2. Built-in defaults (API URL only)
     """
     raw_key = os.getenv("DAGTAB_API_KEY")
-    if not (isinstance(raw_key, str) and raw_key.strip()):
-        raw_key = os.getenv("EXPLAIN_IO_API_KEY")
     api_key = raw_key.strip() if isinstance(raw_key, str) and raw_key.strip() else None
     key_source = "env" if api_key else None
 
     raw_url = os.getenv("DAGTAB_API_URL")
     if not (isinstance(raw_url, str) and raw_url.strip()):
-        raw_url = os.getenv("EXPLAIN_IO_API_URL")
-    if not (isinstance(raw_url, str) and raw_url.strip()):
         backend_url = os.getenv("DAGTAB_BACKEND_URL")
-        if not (isinstance(backend_url, str) and backend_url.strip()):
-            backend_url = os.getenv("EXPLAIN_IO_BACKEND_URL")
         if isinstance(backend_url, str) and backend_url.strip():
             b_url = backend_url.strip().rstrip("/")
             raw_url = b_url if b_url.endswith("/api/v1/ingest") else f"{b_url}/api/v1/ingest"

@@ -115,8 +115,6 @@ Add `dagtab-agent` to `requirements.txt`, add `DAGTAB_API_KEY` to `.env` (or Ast
 | `DAGTAB_API_URL` | No | `https://api.dagtab.com/api/v1/ingest` | Override full ingest endpoint URL. |
 | `DAGTAB_BACKEND_URL` | No | — | Base backend URL used if `DAGTAB_API_URL` is unset (`/api/v1/ingest` is appended automatically). |
 
-*(Legacy `EXPLAIN_IO_API_KEY`, `EXPLAIN_IO_API_URL`, and `EXPLAIN_IO_BACKEND_URL` variables continue to work automatically as fallbacks.)*
-
 ---
 
 ## Built-in Diagnostics
