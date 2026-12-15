@@ -119,7 +119,13 @@ Add `dagtab-agent` to `requirements.txt`, add `DAGTAB_API_KEY` to `.env` (or Ast
 
 ## Built-in Diagnostics
 
-Verify configuration and backend connectivity directly from `airflow shell` without deploying a DAG:
+Verify configuration and backend connectivity directly from the CLI without deploying a DAG:
+
+```bash
+dagtab-agent diagnose
+```
+
+Or from `airflow shell` / any Python REPL:
 
 ```python
 from dagtab_agent.client import diagnose
