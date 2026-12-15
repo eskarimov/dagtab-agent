@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
@@ -70,11 +71,39 @@ def _pick_dbt_model(dbt_meta: Dict[str, Any]) -> Optional[str]:
     )
 
 
+@dataclass(frozen=True)
+class _TaskClassification:
+    op_lower: str
+    is_taskflow: bool
+    is_bq_sql_operator: bool
+    is_bq_operator: bool
+    generic_bq_hint: bool
+    generic_dbt_hint: bool
+    has_dbt_hint: bool
+
+    @property
+    def taskflow_has_hint(self) -> bool:
+        return self.is_taskflow and (self.generic_bq_hint or self.generic_dbt_hint)
+
+    @property
+    def python_has_bq_hint(self) -> bool:
+        return ("python" in self.op_lower) and self.generic_bq_hint
+
+
+def _has_bq_query_context(task: Optional[object]) -> bool:
+    if task is None:
+        return False
+    cfg = getattr(task, "configuration", None)
+    if isinstance(cfg, dict) and ("query" in cfg or "jobReference" in cfg):
+        return True
+    return bool(getattr(task, "sql", None))
+
+
 def _classify_operator(
     task_instance: object,
     task: Optional[object],
     operator_name: str,
-) -> Optional[Dict[str, Any]]:
+) -> Optional[_TaskClassification]:
     """Classifies operator type and BigQuery/dbt hints; returns None for skipped operators."""
     op_lower = operator_name.lower()
     task_cls_name = getattr(task.__class__, "__name__", "") if task is not None else ""
@@ -123,34 +152,36 @@ def _classify_operator(
     ti_task_id = getattr(task_instance, "task_id", None)
     tid_str = ti_task_id if isinstance(ti_task_id, str) else ""
     is_bq_operator = ("bigquery" in op_lower) or is_bq_sql_operator
-    generic_hints: Optional[Tuple[bool, bool]] = None
+    is_dbt_op = is_dbt_operator(op_lower)
+    need_generic_hints = (
+        is_taskflow
+        or ("python" in op_lower)
+        or (not is_bq_operator and not is_dbt_op)
+    )
+    if need_generic_hints:
+        generic_bq_hint, generic_dbt_hint = _classify_generic_hints(
+            task, op_lower, task_id=tid_str
+        )
+    else:
+        generic_bq_hint, generic_dbt_hint = False, False
 
-    def _get_generic_hints() -> Tuple[bool, bool]:
-        nonlocal generic_hints
-        if generic_hints is None:
-            generic_hints = _classify_generic_hints(task, op_lower, task_id=tid_str)
-        return generic_hints
-
-    taskflow_has_hint = is_taskflow and any(_get_generic_hints())
-    python_has_bq_hint = ("python" in op_lower) and _get_generic_hints()[0]
     tid_lower = tid_str.lower()
     has_dbt_hint = (
-        is_dbt_operator(op_lower)
+        is_dbt_op
         or bool(_DBT_IDENTIFIER_RE.search(tid_lower))
         or "cosmos" in tid_lower
-        or (not is_bq_operator and _get_generic_hints()[1])
+        or (not is_bq_operator and generic_dbt_hint)
     )
 
-    return {
-        "op_lower": op_lower,
-        "is_taskflow": is_taskflow,
-        "is_bq_sql_operator": is_bq_sql_operator,
-        "is_bq_operator": is_bq_operator,
-        "taskflow_has_hint": taskflow_has_hint,
-        "python_has_bq_hint": python_has_bq_hint,
-        "has_dbt_hint": has_dbt_hint,
-        "get_generic_hints": _get_generic_hints,
-    }
+    return _TaskClassification(
+        op_lower=op_lower,
+        is_taskflow=is_taskflow,
+        is_bq_sql_operator=is_bq_sql_operator,
+        is_bq_operator=is_bq_operator,
+        generic_bq_hint=generic_bq_hint,
+        generic_dbt_hint=generic_dbt_hint,
+        has_dbt_hint=has_dbt_hint,
+    )
 
 
 def _build_scan_window_metadata(
@@ -224,7 +255,7 @@ def _apply_unlabeled_policy(
     result: Dict[str, Any],
     task_instance: object,
     task: Optional[object],
-    cls_info: Dict[str, Any],
+    cls_info: _TaskClassification,
     is_failed: Optional[bool],
     parsed_start: Optional[datetime],
     parsed_end: Optional[datetime],
@@ -240,30 +271,20 @@ def _apply_unlabeled_policy(
         result.pop("allow_unlabeled", None)
         return result
 
-    op_lower = cls_info["op_lower"]
-    if cls_info["is_bq_operator"]:
+    op_lower = cls_info.op_lower
+    if cls_info.is_bq_operator:
         op_without_bq = op_lower.replace("bigquery", "")
-        is_exec = cls_info["is_bq_sql_operator"] or any(
-            k in op_without_bq for k in ("insertjob", "execute", "query", "check")
+        is_exec = (
+            cls_info.is_bq_sql_operator
+            or any(k in op_without_bq for k in ("insertjob", "execute", "query", "check"))
+            or _has_bq_query_context(task)
         )
-        if not is_exec and task is not None:
-            cfg = getattr(task, "configuration", None)
-            if isinstance(cfg, dict) and ("query" in cfg or "jobReference" in cfg):
-                is_exec = True
-            elif getattr(task, "sql", None):
-                is_exec = True
 
         if is_exec:
             if not task_failed:
                 result["allow_unlabeled"] = True
             else:
-                has_ctx = False
-                if task is not None:
-                    cfg = getattr(task, "configuration", None)
-                    if isinstance(cfg, dict) and ("query" in cfg or "jobReference" in cfg):
-                        has_ctx = True
-                    elif getattr(task, "sql", None):
-                        has_ctx = True
+                has_ctx = _has_bq_query_context(task)
                 ran = False
                 raw_start = getattr(task_instance, "start_date", None)
                 if (
@@ -277,7 +298,7 @@ def _apply_unlabeled_policy(
                         ran = False
                 if has_ctx and ran:
                     result["allow_unlabeled"] = True
-    elif cls_info["is_taskflow"]:
+    elif cls_info.is_taskflow:
         if not task_failed:
             result["allow_unlabeled"] = True
     elif (
@@ -285,14 +306,13 @@ def _apply_unlabeled_policy(
         and not is_dbt_operator(op_lower)
         and any(k in op_lower for k in ("python", "bash", "k8s", "kubernetes", "docker", "gke"))
     ):
-        has_generic_bq_hint, has_generic_dbt_hint = cls_info["get_generic_hints"]()
-        if has_generic_bq_hint and not has_generic_dbt_hint:
+        if cls_info.generic_bq_hint and not cls_info.generic_dbt_hint:
             result["allow_unlabeled"] = True
 
     if (
         task_failed
-        and not cls_info["is_bq_operator"]
-        and not cls_info["has_dbt_hint"]
+        and not cls_info.is_bq_operator
+        and not cls_info.has_dbt_hint
         and not result.get("allow_unlabeled")
     ):
         return None
@@ -327,13 +347,13 @@ def extract_job_metadata(
     if cls_info is None:
         return None
 
-    op_lower = cls_info["op_lower"]
-    is_bq_operator = cls_info["is_bq_operator"]
+    op_lower = cls_info.op_lower
+    is_bq_operator = cls_info.is_bq_operator
 
-    if is_bq_operator or cls_info["taskflow_has_hint"] or cls_info["python_has_bq_hint"]:
+    if is_bq_operator or cls_info.taskflow_has_hint or cls_info.python_has_bq_hint:
         bq_metadata = _extract_bigquery_id(task_instance, task=task)
         if bq_metadata:
-            if cls_info["has_dbt_hint"] and not bq_metadata.get("dbt_model"):
+            if cls_info.has_dbt_hint and not bq_metadata.get("dbt_model"):
                 dbt_meta = extract_dbt_metadata(task_instance, task)
                 if dbt_meta:
                     dbt_model = _pick_dbt_model(dbt_meta)
@@ -342,18 +362,18 @@ def extract_job_metadata(
             return bq_metadata
 
     if not is_bq_operator:
-        if not (is_dbt_operator(op_lower) or any(cand in op_lower for cand in _SCAN_CANDIDATE_KEYWORDS) or cls_info["is_taskflow"]):
+        if not (is_dbt_operator(op_lower) or any(cand in op_lower for cand in _SCAN_CANDIDATE_KEYWORDS) or cls_info.is_taskflow):
             return None
         if not is_dbt_operator(op_lower):
-            if cls_info["is_taskflow"]:
-                if not cls_info["taskflow_has_hint"]:
+            if cls_info.is_taskflow:
+                if not cls_info.taskflow_has_hint:
                     return None
-            elif not any(cls_info["get_generic_hints"]()):
+            elif not (cls_info.generic_bq_hint or cls_info.generic_dbt_hint):
                 return None
 
     try:
         result, parsed_start, parsed_end = _build_scan_window_metadata(
-            task_instance, task, is_bq_operator, cls_info["is_taskflow"], cls_info["has_dbt_hint"]
+            task_instance, task, is_bq_operator, cls_info.is_taskflow, cls_info.has_dbt_hint
         )
         return _apply_unlabeled_policy(
             result, task_instance, task, cls_info, is_failed, parsed_start, parsed_end
