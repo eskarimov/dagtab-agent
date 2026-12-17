@@ -6,7 +6,7 @@ from typing import Optional, Sequence
 
 from dagtab_agent.client import diagnose
 
-_FALLBACK_VERSION = "0.1.2"
+_FALLBACK_VERSION = "0.1.3"
 
 
 def _get_version() -> str:

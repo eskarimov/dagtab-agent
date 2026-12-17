@@ -57,6 +57,56 @@ _BATCH_ENVELOPE_BYTES = len(b'{"events": []}')
 _MAX_CONCURRENT_SEND_THREADS = 32
 _SEND_SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENT_SEND_THREADS)
 
+_CIRCUIT_FAILURE_THRESHOLD = 3
+_CIRCUIT_COOLDOWN_SECONDS = 60.0
+_CIRCUIT_LOCK = threading.Lock()
+_consecutive_failures: int = 0
+_circuit_open_until: float = 0.0
+
+
+def _reset_circuit_breaker() -> None:
+    global _consecutive_failures, _circuit_open_until
+    with _CIRCUIT_LOCK:
+        _consecutive_failures = 0
+        _circuit_open_until = 0.0
+
+
+def _is_circuit_open() -> bool:
+    with _CIRCUIT_LOCK:
+        return time.monotonic() < _circuit_open_until
+
+
+def _record_send_success() -> None:
+    global _consecutive_failures, _circuit_open_until
+    with _CIRCUIT_LOCK:
+        _consecutive_failures = 0
+        _circuit_open_until = 0.0
+
+
+def _record_send_failure() -> None:
+    global _consecutive_failures, _circuit_open_until
+    opened = False
+    with _CIRCUIT_LOCK:
+        _consecutive_failures += 1
+        if _consecutive_failures >= _CIRCUIT_FAILURE_THRESHOLD:
+            now = time.monotonic()
+            opened = now >= _circuit_open_until
+            _circuit_open_until = now + _CIRCUIT_COOLDOWN_SECONDS
+    if opened:
+        _safe_agent_log(
+            f"DagTab API unreachable ({_CIRCUIT_FAILURE_THRESHOLD} consecutive failures); "
+            f"pausing telemetry for {int(_CIRCUIT_COOLDOWN_SECONDS)}s to avoid delaying tasks."
+        )
+
+
+def _extract_redirect_location(resp: Any) -> str:
+    resp_headers = getattr(resp, "headers", None)
+    if resp_headers is not None and callable(getattr(resp_headers, "get", None)):
+        raw_loc = resp_headers.get("Location") or resp_headers.get("location") or ""
+        if isinstance(raw_loc, str):
+            return raw_loc
+    return ""
+
 
 def _get_batch_api_url(api_url: str) -> str:
     stripped = api_url.strip().rstrip("/")
@@ -108,25 +158,31 @@ def _post_json_safe(post_fn, url: str, body: Any, headers: dict, timeout: Tuple[
             req_headers["Content-Type"] = "application/json"
         resp = post_fn(url, data=encoded_body, headers=req_headers, timeout=timeout, allow_redirects=False)
         if resp.status_code in fallback_statuses:
+            _record_send_success()
             return resp
         if 300 <= resp.status_code < 400:
-            location = ""
-            resp_headers = getattr(resp, "headers", None)
-            if resp_headers is not None and callable(getattr(resp_headers, "get", None)):
-                raw_loc = resp_headers.get("Location") or resp_headers.get("location") or ""
-                if isinstance(raw_loc, str):
-                    location = raw_loc
+            location = _extract_redirect_location(resp)
             loc_suffix = f" -> {location}" if location else ""
             _safe_agent_log(f"POST {url} received unexpected redirect HTTP {resp.status_code}{loc_suffix}")
+            _record_send_success()
+        elif resp.status_code >= 500:
+            _safe_agent_log(f"POST {url} returned HTTP {resp.status_code}: {resp.text[:200]}")
+            _record_send_failure()
         elif resp.status_code >= 400:
             _safe_agent_log(f"POST {url} returned HTTP {resp.status_code}: {resp.text[:200]}")
+            _record_send_success()
+        else:
+            _record_send_success()
         return resp
     except requests.exceptions.ConnectionError:
         _safe_agent_log(f"Connection failed: could not reach {url}")
+        _record_send_failure()
     except requests.exceptions.Timeout:
         _safe_agent_log(f"Request to {url} timed out after {timeout}s")
+        _record_send_failure()
     except Exception as e:
         _safe_agent_log(f"Unexpected error sending event: {e}")
+        _record_send_failure()
     return None
 
 
@@ -246,6 +302,10 @@ def send_event(payload, session=None):
         _safe_agent_log("DagTab Agent: Plugin disabled (no DAGTAB_API_KEY found)", level="debug")
         return None
 
+    if _is_circuit_open():
+        _safe_agent_log("DagTab Agent: Circuit breaker open; skipping event send", level="debug")
+        return None
+
     return _spawn_send_thread(_send_async, (payload, api_key, api_url, session), label="event")
 
 
@@ -272,6 +332,10 @@ def send_events_batch(payloads, api_key=None, api_url=None, session=None):
 
     if not key:
         _safe_agent_log("DagTab Agent: Plugin disabled (no DAGTAB_API_KEY found)", level="debug")
+        return None
+
+    if _is_circuit_open():
+        _safe_agent_log("DagTab Agent: Circuit breaker open; skipping batch send", level="debug")
         return None
 
     # Self-limiting execution deadline inside the background thread
@@ -326,12 +390,7 @@ def diagnose():
         if resp.status_code < 300:
             print("  ✅ Connection OK - API key is active and healthy")
         elif 300 <= resp.status_code < 400:
-            location = ""
-            resp_headers = getattr(resp, "headers", None)
-            if resp_headers is not None and callable(getattr(resp_headers, "get", None)):
-                raw_loc = resp_headers.get("Location") or resp_headers.get("location") or ""
-                if isinstance(raw_loc, str):
-                    location = raw_loc
+            location = _extract_redirect_location(resp)
             loc_suffix = f" -> {location}" if location else ""
             print(f"  ⚠️  Unexpected redirect (HTTP {resp.status_code}{loc_suffix}) — redirects are disabled to protect your API key; check DAGTAB_API_URL")
         elif resp.status_code == 401:
